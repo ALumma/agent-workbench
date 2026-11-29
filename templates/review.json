@@ -1,0 +1,9 @@
+{
+  "task_id": "bounded-deliverable",
+  "expected_version": 5,
+  "revision": "EXACT_FULL_SUBMITTED_REVISION",
+  "verdict": "changes_requested",
+  "findings": [
+    {"severity": "high", "blocking": true, "evidence": "Reproducible defect at file:line", "remedy": "Concrete required correction"}
+  ]
+}

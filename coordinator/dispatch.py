@@ -1,0 +1,94 @@
+"""Durable request reservations with conservative ambiguous-delivery recovery."""
+import json
+import time
+from .store import require, uid
+
+
+class Dispatcher:
+    def __init__(self, engine, adapter):
+        self.engine, self.store, self.adapter = engine, engine.store, adapter
+
+    def reserve(self, agent, directory, text, editing=False, queue=False, task_id=None, parent=None):
+        with self.store.tx() as db:
+            a = db.execute('SELECT * FROM agents WHERE id=? AND active=1', (agent,)).fetchone()
+            require(a, 'Unknown agent')
+            require(not editing or a['role'] == 'worker', 'Only workers receive editing sessions')
+            active = list(db.execute("SELECT agent FROM executions WHERE state IN ('reserved','sent','uncertain')"))
+            require(queue or len(active) < self.engine.max_requests, 'Total model request concurrency limit')
+            require(not db.execute("SELECT 1 FROM executions WHERE agent=? AND state IN ('queued','reserved','sent','uncertain')", (agent,)).fetchone(), 'Agent already has a reserved request')
+            previous = db.execute('SELECT payload FROM executions WHERE agent=? ORDER BY created DESC LIMIT 1', (agent,)).fetchone()
+            reuse = bool(a['session']) and previous is not None and json.loads(previous['payload'])['directory'] == str(directory)
+            session = a['session'] if reuse else uid('ses')
+            eid = uid('msg_')
+            payload = {'directory': str(directory), 'text': text, 'role': a['role'], 'editing': editing, 'new_session': not reuse, 'task_id': task_id, 'parent': parent}
+            db.execute('INSERT INTO executions VALUES(?,?,?,?,?,?)', (eid, agent, session, 'queued' if queue else 'reserved', json.dumps(payload), time.time()))
+            db.execute('UPDATE agents SET session=? WHERE id=?', (session, agent))
+            self.store.event(db, 'execution.reserved', agent, execution=eid, session=session)
+        return eid
+
+    def send(self, execution):
+        with self.store.tx() as db:
+            r = db.execute('SELECT * FROM executions WHERE id=?', (execution,)).fetchone()
+            require(r and r['state'] in ('queued', 'reserved'), 'Execution is not a fresh reservation')
+            if r['state'] == 'queued':
+                active = db.execute("SELECT count(*) FROM executions WHERE state IN ('reserved','sent','uncertain')").fetchone()[0]
+                require(active < self.engine.max_requests, 'Total model request concurrency limit')
+            # Claim before network call. Any crash is uncertain, never re-dispatched.
+            db.execute("UPDATE executions SET state='uncertain' WHERE id=?", (execution,))
+        p = json.loads(r['payload'])
+        if p['new_session']:
+            self.adapter.create_session(r['session'], p['directory'], p['role'], editing=p['editing'], agent_id=r['agent'])
+        self.adapter.prompt(r['session'], execution, p['text'])
+        with self.store.tx() as db:
+            db.execute("UPDATE executions SET state='sent' WHERE id=?", (execution,))
+            self.store.event(db, 'execution.sent', r['agent'], execution=execution)
+        return {'execution': execution, 'session': r['session']}
+
+    def reconcile(self, execution):
+        with self.store.connect() as db:
+            r = db.execute('SELECT * FROM executions WHERE id=?', (execution,)).fetchone()
+        require(r, 'Unknown execution')
+        if r['state'] == 'uncertain' and self.adapter.locate_input(r['session'], execution):
+            with self.store.tx() as db:
+                db.execute("UPDATE executions SET state='sent' WHERE id=? AND state='uncertain'", (execution,))
+            return 'sent'
+        return r['state']  # unresolved absence requires explicit operator resolution
+
+    def wait(self, execution, timeout=55):
+        with self.store.connect() as db:
+            r = db.execute('SELECT * FROM executions WHERE id=?', (execution,)).fetchone()
+        require(r and r['state'] == 'sent', 'Only admitted executions can wait')
+        result = self.adapter.wait(r['session'], timeout)
+        with self.store.tx() as db:
+            db.execute("UPDATE executions SET state='idle' WHERE id=? AND state='sent'", (execution,))
+            self.store.event(db, 'execution.idle', r['agent'], execution=execution)
+        # Idle releases request capacity only. It never changes task state.
+        return result
+
+    def deliver_message(self, message_id):
+        with self.store.tx() as db:
+            m = db.execute('SELECT * FROM messages WHERE id=?', (message_id,)).fetchone()
+            require(m, 'Unknown message')
+            if m['status'] == 'delivered':
+                return 'delivered'
+            require(m['status'] == 'pending', 'Uncertain delivery; reconcile before retry')
+            a = db.execute('SELECT session FROM agents WHERE id=?', (m['recipient'],)).fetchone()
+            session = m['session'] or a['session']
+            require(session, 'Recipient has no session; message remains queued')
+            db.execute("UPDATE messages SET session=?,status='uncertain' WHERE id=?", (session, message_id))
+        # Queue only; direct messages never silently start model calls or bypass slots.
+        self.adapter.prompt(session, message_id, json.dumps({'type': 'peer_message', 'sender': m['sender'], 'task': m['task'], 'body': m['body'], 'instruction': 'Information only; scope and assignment remain coordinator-owned.'}), resume=False)
+        with self.store.tx() as db:
+            db.execute("UPDATE messages SET status='delivered' WHERE id=?", (message_id,))
+            self.store.event(db, 'message.delivered', m['sender'], id=message_id)
+        return 'delivered'
+
+    def reconcile_message(self, message_id):
+        with self.store.connect() as db:
+            m = db.execute('SELECT * FROM messages WHERE id=?', (message_id,)).fetchone()
+        require(m and m['status'] == 'uncertain', 'No uncertain message')
+        if self.adapter.locate_input(m['session'], message_id):
+            with self.store.tx() as db:
+                db.execute("UPDATE messages SET status='delivered' WHERE id=?", (message_id,))
+            return 'delivered'
+        return 'uncertain'

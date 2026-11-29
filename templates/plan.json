@@ -1,0 +1,7 @@
+{
+  "acceptance": ["End-user outcomes with verification commands"],
+  "dependencies": ["Ordered deliverables and independent work"],
+  "contracts": ["Interface signatures, compatibility and ownership"],
+  "risks": ["Evidence, impact and mitigation"],
+  "investigations": ["Unknowns, owner and evidence required"]
+}

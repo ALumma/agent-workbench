@@ -1,0 +1,13 @@
+{
+  "task_id": "bounded-deliverable",
+  "kind": "implementation",
+  "title": "Concrete observable outcome",
+  "spec": {
+    "acceptance": ["Observable behavior and verification command"],
+    "dependencies": ["Named prerequisite and why"],
+    "contracts": ["Inputs, outputs, errors and ownership"],
+    "risks": ["Specific uncertainty and mitigation"],
+    "investigations": ["Evidence needed before implementing"]
+  },
+  "dependencies": ["accepted-plan-task"]
+}
