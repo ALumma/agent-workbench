@@ -32,7 +32,7 @@ def main():
     sub = p.add_subparsers(dest='command', required=True)
     r = sub.add_parser('register'); r.add_argument('repository'); r.add_argument('--state-root', default=DEFAULT_STATE); r.add_argument('--worktrees')
     r = sub.add_parser('issue'); r.add_argument('state'); r.add_argument('agent'); r.add_argument('role', choices=['planner', 'worker', 'reviewer', 'operator'])
-    r = sub.add_parser('start'); r.add_argument('state')
+    r = sub.add_parser('start'); r.add_argument('state'); r.add_argument('--fresh', action='store_true')
     r = sub.add_parser('call'); r.add_argument('state'); r.add_argument('agent'); r.add_argument('method'); r.add_argument('--args', default='{}')
     r = sub.add_parser('mcp'); r.add_argument('--socket', required=True); r.add_argument('--token-file', required=True)
     r = sub.add_parser('status'); r.add_argument('state')
@@ -73,6 +73,10 @@ def main():
             if not cfg.is_file():
                 raise GateError('Run bridge-config first')
             with PrivateServer(state, cfg, engine.worktrees.repo) as native:
+                if a.fresh:
+                    if service.socket_path(state).exists():
+                        raise GateError("Existing coordinator socket; check for a stale or active service first")
+                    print("Archived previous run at", engine.store.archive_run(), flush=True)
                 engine.adapter = native.adapter
                 connection = state / 'connection.json'
                 connection.write_text(json.dumps({'opencode_server': native.url, 'opencode_password_file': str(native.adapter.password_file)}))

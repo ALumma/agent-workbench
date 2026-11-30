@@ -1,5 +1,6 @@
 """Opt-in CLI startup/restart/backup integration probe; no model inference."""
 import json
+import os
 import selectors
 import signal
 import sqlite3
@@ -48,6 +49,27 @@ def main():
             except subprocess.TimeoutExpired: p.kill(); p.communicate()
         assert not (state / 'private-server.password').exists()
         assert not (state / 'connection.json').exists()
+        with sqlite3.connect(state / 'state.db') as db:
+            db.execute("INSERT INTO tasks(id,kind,title,spec) VALUES('prior','plan','old','{}')")
+        fresh = subprocess.Popen([str(ROOT / 'workbench'), 'fresh-start', str(repo)],
+            env={**os.environ, 'WORKBENCH_STATE_ROOT': str(state.parent)},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            import time
+            from coordinator.service import socket_path
+            deadline = time.monotonic() + 15
+            while not socket_path(state).exists():
+                if fresh.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError('Disposable fresh start failed')
+                time.sleep(.1)
+            assert json.loads(cli('call', state, 'operator', 'get_task')) == []
+            archive, = (state / 'archives').glob('*.db')
+            with sqlite3.connect(archive) as db:
+                assert db.execute('SELECT id FROM tasks').fetchone()[0] == 'prior'
+        finally:
+            fresh.send_signal(signal.SIGINT)
+            fresh.communicate(timeout=15)
+        print('Fresh startup and previous-run archive passed', flush=True)
         print('Private child shutdown and secret-file cleanup passed', flush=True)
 
 
