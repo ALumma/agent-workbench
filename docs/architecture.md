@@ -10,7 +10,7 @@ Planner owns plans, task creation, dependencies, accepted decisions, assignments
 
 Workers receive one bounded deliverable at a time in a dedicated branch/worktree. They read task memory on start/resume, append findings/proposals with provenance, and submit a commit SHA, changed file list, test evidence, rationale/alternatives, and risks. They cannot assign, accept, or review. Peer messages convey information, never scope changes.
 
-Reviewer uses the written rubric, cannot approve its own work, and cannot edit reviewed code. It receives commit content through coordinator-generated read-only evidence; all native OpenCode tools are denied except the coordinator MCP read/review/message tools. Tests run separately under operator control in a disposable checkout; test output is evidence, not a claim of filesystem sandboxing. Review decisions carry the exact task version and revision. No recursive review of review. At most three rejected submissions; exhausted tasks become blocked for human resolution.
+Reviewer uses the written rubric, cannot approve its own work, and cannot edit reviewed code. It receives commit content through coordinator-generated read-only evidence; all native OpenCode tools are denied except the coordinator MCP read/review/message tools. Tests run separately under operator control in a disposable checkout; test output is evidence, not a claim of filesystem sandboxing. Review decisions carry the exact task version and revision. No recursive review of review. Review iterations and explicit worker retries have no numerical limit.
 
 A block is a coherent deliverable: a plan, implementation commit, or integration candidate. Approval never follows from session idle, a partial response, or a success claim.
 

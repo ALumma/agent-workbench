@@ -139,26 +139,38 @@ class Workflow(WorkflowFixture):
         self.op(P, 'ready_task', 'three')
         with self.assertRaises(GateError): self.op(P, 'assign_task', 'three', worker='worker1')
 
-    def test_review_budget(self):
+    def test_review_continues_after_five_rejections(self):
         self.plan(); self.assigned(); self.submit()
-        for n in range(3):
+        for n in range(5):
             self.op(R, 'submit_review', 'code', revision=self.task('code')['revision'], verdict='changes_requested', findings=[{'severity': 'high', 'blocking': True, 'evidence': 'missing case'}])
-            if n < 2:
+            if n < 4:
                 self.op(W, 'start_task', 'code')
                 t = self.task('code')
                 self.op(W, 'submit_work', 'code', revision=t['revision'], files=['code.txt'], tests=['pass'], rationale='explanation', risks=[])
-        self.assertEqual(self.task('code')['state'], 'blocked')
+        self.assertEqual(self.task('code')['state'], 'changes_requested')
 
     def test_blocking_findings_prevent_approval(self):
         self.plan(); self.assigned(); self.submit()
         with self.assertRaises(GateError): self.op(R, 'submit_review', 'code', revision=self.task('code')['revision'], verdict='approve', findings=[{'severity': 'high', 'blocking': True, 'evidence': 'bug'}])
 
-    def test_failed_recovery_bounded(self):
+    def test_repeated_worker_recovery(self):
         self.plan(); self.assigned()
-        for n in range(3):
+        for n in range(5):
             self.op(P, 'set_status', 'code', state='failed', reason='worker failed')
-            if n < 2: self.op(P, 'retry_task', 'code')
-        with self.assertRaises(GateError): self.op(P, 'retry_task', 'code')
+            if n < 4: self.op(P, 'retry_task', 'code')
+        self.op(P, 'retry_task', 'code')
+
+    def test_rejected_plan_requires_changed_document_on_same_id(self):
+        self.call(P, 'create_task', task_id='plan', kind='plan', title='Plan', spec=SPEC)
+        self.op(P, 'submit_work', 'plan', document=SPEC)
+        self.op(R, 'submit_review', 'plan', revision=self.task('plan')['revision'],
+                verdict='changes_requested', findings=[])
+        with self.assertRaisesRegex(GateError, 'Revise current plan'):
+            self.call(P, 'create_task', task_id='plan2', kind='plan', title='Replacement', spec=SPEC)
+        with self.assertRaisesRegex(GateError, 'Change the plan document'):
+            self.op(P, 'submit_work', 'plan', document=SPEC)
+        self.op(P, 'submit_work', 'plan', document={**SPEC, 'risks': ['updated']})
+        self.review_accept('plan')
 
     def test_memory_provenance(self):
         mid = self.call(W, 'propose_memory_update', body='contract proposal', kind='contract')['id']

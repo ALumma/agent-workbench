@@ -9,11 +9,11 @@ PLAN_FIELDS = ('acceptance', 'dependencies', 'contracts', 'risks', 'investigatio
 
 
 class Engine:
-    def __init__(self, store, worktrees=None, max_workers=2, max_requests=1, max_revisions=3):
+    def __init__(self, store, worktrees=None, max_workers=2, max_requests=1):
         require(1 <= max_workers <= 2, 'Initial worker limit must be one or two')
-        require(max_requests >= 1 and max_revisions >= 1, 'Limits must be positive')
+        require(max_requests >= 1, 'Limits must be positive')
         self.store, self.worktrees = store, worktrees
-        self.max_workers, self.max_requests, self.max_revisions = max_workers, max_requests, max_revisions
+        self.max_workers, self.max_requests = max_workers, max_requests
         self._running = set()
 
     def call(self, actor, method, args):
@@ -39,8 +39,12 @@ class Engine:
         dependencies = list(dependencies or [])
         with self.store.tx() as db:
             require(not db.execute('SELECT 1 FROM tasks WHERE id=?', (task_id,)).fetchone(), 'Task already exists')
+            p = db.execute("SELECT value FROM meta WHERE key='current_plan'").fetchone()
+            if kind == 'plan' and p:
+                current = self.store.task(db, json.loads(p[0]))
+                require(current['state'] in ('accepted', 'cancelled', 'integrated'),
+                        f"Revise current plan {current['id']} in place; read its latest review")
             if kind != 'plan':
-                p = db.execute("SELECT value FROM meta WHERE key='current_plan'").fetchone()
                 require(p is not None, 'Create a plan first')
                 dependencies.append(json.loads(p[0]))
             for dep in set(dependencies):
@@ -102,10 +106,13 @@ class Engine:
             t = self.store.task(db, task_id, expected_version)
             require(t['kind'] != 'integration', 'Integration candidate is immutable; create another candidate')
             if t['kind'] == 'plan':
+                current = db.execute("SELECT value FROM meta WHERE key='current_plan'").fetchone()
+                require(current and json.loads(current[0]) == task_id, 'Only the current plan can be revised')
                 require(actor['role'] == 'planner', 'Only planner submits plans')
                 require(t['state'] in ('planned', 'working', 'changes_requested', 'approved', 'accepted'), 'Plan cannot be submitted')
                 require(isinstance(document, dict) and all(k in document for k in PLAN_FIELDS), 'Incomplete plan document')
                 revision = hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
+                require(t['state'] != 'changes_requested' or revision != t['revision'], 'Change the plan document to address the review before resubmitting')
                 files = []
             else:
                 require(t['owner'] == actor['id'] and actor['role'] == 'worker', 'Not implementation owner')
@@ -114,7 +121,6 @@ class Engine:
                 require(self.worktrees is not None, 'Git validation unavailable')
                 self.worktrees.verify(t, revision, files or [])
                 self._dependencies(db, t)
-            require(t['attempts'] < self.max_revisions, 'Revision budget exhausted; escalate')
             artifact = {'files': files or [], 'tests': tests, 'rationale': rationale, 'risks': risks or [], 'document': document}
             db.execute('INSERT INTO submissions VALUES(?,?,?,?,?,?,?)', (uid('submission-'), task_id, t['version'] + 1, revision, json.dumps(artifact), actor['id'], time.time()))
             self.store.change(db, t, state='awaiting_review', revision=revision, artifact=json.dumps(artifact), owner=actor['id'])
@@ -134,7 +140,7 @@ class Engine:
                 self.worktrees.verify(t, revision, json.loads(t['artifact'])['files'])
             db.execute('INSERT INTO reviews VALUES(?,?,?,?,?,?,?,?)', (uid('review-'), task_id, t['version'], revision, actor['id'], verdict, json.dumps(findings), time.time()))
             attempts = t['attempts'] + (verdict == 'changes_requested')
-            state = 'approved' if verdict == 'approve' else ('blocked' if attempts >= self.max_revisions else 'changes_requested')
+            state = 'approved' if verdict == 'approve' else 'changes_requested'
             self.store.change(db, t, state=state, attempts=attempts)
             self.store.event(db, 'review.' + verdict, actor['id'], task=task_id, revision=revision, state=state)
         return self.get_task(actor, task_id)
@@ -160,7 +166,7 @@ class Engine:
         with self.store.tx() as db:
             t = self.store.task(db, task_id, expected_version)
             source = self.store.task(db, source_task)
-            require(t['kind'] == 'integration' and t['state'] in ('planned', 'changes_requested') and t['attempts'] < self.max_revisions, 'Integration needs a fresh or revisable block')
+            require(t['kind'] == 'integration' and t['state'] in ('planned', 'changes_requested'), 'Integration needs a fresh or revisable block')
             require(source['kind'] == 'implementation' and source['state'] == 'accepted', 'Source must be accepted implementation')
             self._dependencies(db, t)
             self.worktrees.verify(source, source['revision'], json.loads(source['artifact'])['files'])
@@ -212,8 +218,11 @@ class Engine:
     def retry_task(self, actor, task_id, expected_version):
         with self.store.tx() as db:
             t = self.store.task(db, task_id, expected_version)
-            require(t['state'] == 'failed' and t['failures'] < self.max_revisions, 'Retry unavailable; escalate')
+            require(t['state'] == 'failed', 'Only failed tasks can retry')
             self._dependencies(db, t)
+            active = db.execute("SELECT owner FROM tasks WHERE kind IN ('implementation','investigation') AND state IN ('assigned','working','awaiting_review','changes_requested','approved')").fetchall()
+            require(len(active) < self.max_workers, 'Worker concurrency limit')
+            require(all(r[0] != t['owner'] for r in active), 'Worker already owns an unfinished block')
             self.store.change(db, t, state='assigned', revision=None, artifact=None)
             self.store.event(db, 'task.retry', actor['id'], task=task_id)
         return self.get_task(actor, task_id)
@@ -326,7 +335,7 @@ class Engine:
                         incomplete = (payload['role'] == 'worker' and task['state'] in ('assigned','working','changes_requested')) or (payload['role'] == 'reviewer' and task['state'] == 'awaiting_review')
                         if incomplete:
                             failures = task['failures'] + 1
-                            state = 'blocked' if failures >= self.max_revisions else ('failed' if payload['role'] == 'worker' else task['state'])
+                            state = 'failed' if payload['role'] == 'worker' else task['state']
                             self.store.change(db, task, failures=failures, state=state)
                             self.store.event(db, 'execution.incomplete', row['agent'], task=tid, execution=execution, state=state)
                 if parent:
