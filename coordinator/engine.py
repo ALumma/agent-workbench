@@ -158,6 +158,21 @@ class Engine:
             self.store.event(db, 'task.accepted', actor['id'], task=task_id, revision=t['revision'])
         return self.get_task(actor, task_id)
 
+    def read_submission(self, actor, task_id, revision, cursor=0, submission_version=None):
+        """Read immutable submission JSON, one bounded page at a time."""
+        require(type(cursor) is int and cursor >= 0, 'Invalid page cursor')
+        with self.store.connect() as db:
+            row = db.execute("""SELECT version, artifact FROM submissions
+                WHERE task=? AND revision=? AND (? IS NULL OR version=?)
+                ORDER BY version DESC LIMIT 1""",
+                (task_id, revision, submission_version, submission_version)).fetchone()
+        require(row is not None, 'Unknown submission')
+        artifact = row['artifact']
+        require(cursor <= len(artifact), 'Cursor outside submission')
+        end = min(cursor + 2400, len(artifact))
+        return {'task_id': task_id, 'revision': revision, 'submission_version': row['version'],
+                'text': artifact[cursor:end], 'next_cursor': end if end < len(artifact) else None}
+
     def review_evidence(self, actor, task_id):
         t = self.get_task(actor, task_id)
         return {'task': t, 'patch': self.worktrees.evidence(t) if t['worktree'] else None}
@@ -286,7 +301,12 @@ class Engine:
             Path(directory).mkdir(exist_ok=True)
         roles = Path(__file__).resolve().parent.parent / 'agents'
         prompt = (roles / (a['role'] + '.md')).read_text()
-        prompt += '\nTask ID: ' + task_id + '\nRead get_task, read_memory and read_messages now. Scope is exactly this task. Use your workbench_' + agent + ' tools. Submit through the coordinator; prose success does not complete work.'
+        if a['role'] == 'reviewer':
+            prompt += (f"\nReview {task_id}, revision {t['revision']}, expected_version {t['version']}. "
+                       "Use read_submission from cursor 0, then use the returned submission_version "
+                       "and next_cursor until next_cursor is null. Use review_evidence for code patches.")
+        else:
+            prompt += '\nTask ID: ' + task_id + '\nRead get_task, read_memory and read_messages now. Scope is exactly this task. Use your workbench_' + agent + ' tools. Submit through the coordinator; prose success does not complete work.'
         dispatcher = Dispatcher(self, getattr(self, 'adapter', None) or OpenCode())
         execution = dispatcher.reserve(agent, directory, prompt, editing=a['role'] == 'worker', queue=True, task_id=task_id, parent=actor['id'] if actor['role'] == 'planner' else None)
         self._run_execution(dispatcher, execution)
@@ -360,6 +380,19 @@ class Engine:
                     break
                 self.store.condition.wait()
             text = 'Coordinator event: execution ' + execution + ' became idle for task ' + str(task_id) + '. Read get_task, read_memory, read_messages and durable events before deciding the next action. Idle is not acceptance. Review submitted work, handle incomplete work with bounded recovery, or escalate. Queue bounded child work and end your turn to release the inference slot.'
+            with self.store.connect() as db:
+                task = self.store.task(db, task_id)
+            if task['state'] == 'approved':
+                text = (f"Reviewer approved task {task_id}, revision {task['revision']}. "
+                        f"Call accept_task with task_id={task_id} and expected_version={task['version']}. "
+                        "After acceptance, advance the next ready block. For an approved plan, "
+                        "create or reuse its first implementation task, assign it and request a worker. "
+                        "For an integration candidate, integrate the accepted revision.")
+            elif task['state'] == 'changes_requested':
+                text = (f"Changes requested on {task_id}, revision {task['revision']}. "
+                        "Read the latest reviews entry for this task. Address each blocking finding "
+                        "on the same task ID, then request review of the revised submission. "
+                        "For worker-owned changes, request the assigned worker.")
             eid = dispatcher.reserve(planner, self.worktrees.repo, text, queue=True)
         self._run_execution(dispatcher, eid)
 
@@ -451,7 +484,7 @@ class Engine:
 # Explicit method allowlist. MCP schemas are generated from Python signatures.
 TOOLS = {}
 for names, roles in [
-    (('get_task', 'read_memory', 'read_messages', 'send_message', 'propose_memory_update', 'wait_events', 'review_evidence'), ('planner', 'worker', 'reviewer', 'operator')),
+    (('get_task', 'read_memory', 'read_messages', 'send_message', 'propose_memory_update', 'wait_events', 'review_evidence', 'read_submission'), ('planner', 'worker', 'reviewer', 'operator')),
     (('create_task', 'ready_task', 'assign_task', 'accept_task', 'prepare_integration', 'submit_integration', 'integrate', 'accept_memory', 'set_status', 'retry_task', 'request_agent', 'route_messages'), ('planner', 'operator')),
     (('start_task',), ('worker',)),
     (('submit_work',), ('planner', 'worker')),

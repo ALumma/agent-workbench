@@ -1,11 +1,11 @@
 #!/bin/sh
 set -eu
 usage() {
-    echo "Usage: ./workbench {start|status} TARGET_REPOSITORY" >&2
+    echo "Usage: ./workbench {start|fresh-start|status} TARGET_REPOSITORY" >&2
     exit 2
 }
 [ "$#" -eq 2 ] || usage
-case "$1" in start|status) ;; *) usage ;; esac
+case "$1" in start|fresh-start|status) ;; *) usage ;; esac
 repo=$(cd -- "$2" && pwd -P)
 cd -- "$(dirname -- "$0")"
 cli() { python3 -m coordinator.cli "$@"; }
@@ -26,5 +26,8 @@ if [ ! -f "$state/opencode.json" ]; then
         fi
     done
     cli bridge-config "$state" planner worker1 reviewer
+fi
+if [ "$1" = fresh-start ]; then
+    exec python3 -m coordinator.cli start "$state" --fresh
 fi
 exec python3 -m coordinator.cli start "$state"

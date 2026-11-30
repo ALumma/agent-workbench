@@ -25,7 +25,7 @@ def socket_path(state):
 
 def catalog(role):
     result = []
-    types = {'expected_version': 'integer', 'after': 'integer', 'timeout': 'number',
+    types = {'expected_version': 'integer', 'cursor': 'integer', 'submission_version': 'integer', 'after': 'integer', 'timeout': 'number',
              'spec': 'object', 'document': 'object', 'dependencies': 'array', 'files': 'array',
              'findings': 'array', 'risks': 'array', 'tests': 'array', 'editing': 'boolean', 'reconcile': 'boolean'}
     from .engine import Engine
@@ -76,7 +76,10 @@ class Handler(socketserver.StreamRequestHandler):
         except Exception:
             # Keep server internals, command arguments and secret paths out of agent responses.
             response = {'error': 'Internal operation failed; inspect operator diagnostics'}
-        self.wfile.write((json.dumps(response) + '\n').encode())
+        try:
+            self.wfile.write((json.dumps(response) + '\n').encode())
+        except (BrokenPipeError, ConnectionResetError):
+            return  # The caller disconnected while waiting for this response.
 
 
 def request(path, token, method, args=None):

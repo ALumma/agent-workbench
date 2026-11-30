@@ -172,6 +172,31 @@ class Workflow(WorkflowFixture):
         self.op(P, 'submit_work', 'plan', document={**SPEC, 'risks': ['updated']})
         self.review_accept('plan')
 
+    def test_large_review_and_fresh_run_archive(self):
+        import sqlite3
+        doc = {**SPEC, 'contracts': ['abcdef' * 12000]}
+        self.call(P, 'create_task', task_id='plan', kind='plan', title='Large', spec=doc)
+        task = self.op(P, 'submit_work', 'plan', document=doc)
+        args = {'task_id': 'plan', 'revision': task['revision']}
+        chunks = []
+        while True:
+            page = self.call(R, 'read_submission', **args)
+            self.assertLessEqual(len(page['text']), 2400)
+            chunks.append(page['text'])
+            if page['next_cursor'] is None:
+                break
+            args.update(cursor=page['next_cursor'], submission_version=page['submission_version'])
+        self.assertEqual(json.loads(''.join(chunks))['document'], doc)
+        with self.store.tx() as db:
+            db.execute("UPDATE agents SET session='old'")
+        path = self.store.archive_run()
+        with sqlite3.connect(path) as archived:
+            self.assertEqual(archived.execute('SELECT artifact FROM submissions').fetchone()[0], ''.join(chunks))
+        self.assertEqual(self.call(P, 'get_task'), [])
+        self.assertEqual(self.store.auth(self.tokens['reviewer']), R)
+        with self.store.connect() as db:
+            self.assertFalse(db.execute('SELECT 1 FROM agents WHERE session IS NOT NULL').fetchone())
+
     def test_memory_provenance(self):
         mid = self.call(W, 'propose_memory_update', body='contract proposal', kind='contract')['id']
         with self.assertRaises(GateError): self.call(W, 'accept_memory', memory_id=mid)

@@ -12,6 +12,8 @@ Start a project from this checkout with one command:
 
 First startup registers the repository and configures an operator, planner, worker and reviewer. Later starts reuse its state and bridge configuration. Keep that terminal open. In a second terminal in this checkout, use `./workbench status ~/Desktop/HoldemAI` to inspect progress. Starting the service leaves dispatch and recovery under your control. For a custom state directory, set `WORKBENCH_STATE_ROOT` to the projects root for both commands.
 
+To start over, stop the running service and use `./workbench fresh-start ~/Desktop/HoldemAI`. This starts the service with empty task, message and execution history. It prints the path to a private SQLite archive containing the previous run. Project settings, role credentials, prompt files, Git branches and worktrees stay available. Dispatch a planner goal when ready. Use ordinary `start` to resume this new run later.
+
 For manual setup or extra workers, use the underlying CLI:
 
 ```sh

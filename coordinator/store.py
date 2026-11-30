@@ -65,6 +65,25 @@ class Store:
             ''')
         self.path.chmod(0o600)
 
+    def archive_run(self):
+        """Caller owns the runtime lock. Snapshot before clearing run-specific rows."""
+        from contextlib import closing
+        archives = self.path.parent / 'archives'
+        archives.mkdir(exist_ok=True, mode=0o700)
+        archive = archives / (uid('run-') + '.db')
+        with self.tx() as db:
+            with self.connect() as source, closing(sqlite3.connect(archive)) as target:
+                archive.chmod(0o600)
+                source.backup(target)
+                require(target.execute('PRAGMA integrity_check').fetchone()[0] == 'ok',
+                        'Archive integrity check failed')
+            for table in ('deps', 'reviews', 'submissions', 'memory', 'messages',
+                          'executions', 'events', 'tasks'):
+                db.execute(f'DELETE FROM {table}')
+            db.execute("DELETE FROM meta WHERE key='current_plan'")
+            db.execute('UPDATE agents SET session=NULL')
+        return archive
+
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15, factory=Connection)
         db.row_factory = sqlite3.Row
