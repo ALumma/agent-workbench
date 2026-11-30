@@ -49,3 +49,18 @@ Native sessions (no credentials):
 `python3 tests/live_catalog_probe.py` uses a local fake HTTP model to inspect the installed harness's outgoing tool catalog, without sending model requests to Studio. `live_probe.py` checks a private server without inference. `live_smoke.py` explicitly opts into real Studio inference and retains private evidence outside Git.
 
 Earlier disposable attempts were retained privately and were not accepted when tool registration or task submission failed. The adapter was corrected using the installed schema and mocked catalog evidence before the passing run.
+
+## Isolated Linux validation — 2026-11-30
+
+- OrbStack machine agent-workbench, Ubuntu 24.04 ARM64, isolated mode enabled,
+  SSH-agent forwarding disabled.
+- Passwordless sudo succeeded. Mac home sharing was absent and macctl host
+  command execution failed.
+- Linux OpenCode 2.0.16 passed the pinned API/schema probe.
+- Guest CMake and CTest reported 3.28.3.
+- Authenticated Studio model listing returned HTTP 200.
+- A disposable native session using studio/deepseek-v41-flash completed two shell
+  calls and returned the requested acknowledgement.
+- All 47 orchestration tests passed on macOS and Linux.
+- HoldemAI source and Git history were copied into VM-local storage. Existing
+  host runtime/task state was not migrated.

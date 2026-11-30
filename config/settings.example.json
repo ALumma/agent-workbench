@@ -1,5 +1,5 @@
 {
-  "max_workers": 2,
-  "max_requests": 1,
+  "max_workers": 3,
+  "max_requests": 7,
   "worktrees": "/Users/Hoom/Developer/agent-worktrees/PROJECT_ID"
 }

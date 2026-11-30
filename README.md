@@ -14,6 +14,8 @@ First startup registers the repository and configures an operator, planner, work
 
 To start over, stop the running service and use `./workbench fresh-start ~/Desktop/HoldemAI`. This starts the service with empty task, message and execution history. It prints the path to a private SQLite archive containing the previous run. Project settings, role credentials, prompt files, Git branches and worktrees stay available. Dispatch a planner goal when ready. Use ordinary `start` to resume this new run later.
 
+Check a running project with `./workbench health ~/Desktop/HoldemAI`. It probes the coordinator and reports outstanding requests and unfinished tasks. A ten-minute request is flagged for inspection. Request age alone cannot establish whether Studio is still generating. Run the command again to see the latest state.
+
 For manual setup or extra workers, use the underlying CLI:
 
 ```sh
@@ -44,7 +46,7 @@ python3 -m coordinator.cli status STATE
 python3 -m coordinator.cli wait STATE EXECUTION_ID
 ```
 
-The planner uses coordinator tools to submit its plan, request reviewer turns, accept approved revisions, assign bounded worker tasks and advance them independently. Every mutation uses the current returned task version. Coordinator events wake waiting agents; request capacity defaults to one across all roles. Native idle waits never accept tasks. Integration combined checks are operator-run; supply their actual evidence through `submit_integration` before independent candidate review.
+The planner uses coordinator tools to submit its plan, request reviewer turns, accept approved revisions, assign bounded worker tasks and advance them independently. Every mutation uses the current returned task version. Coordinator events wake waiting agents; request capacity defaults to one across all roles. Native idle waits never accept tasks. Planners can run baseline and integration checks directly. Supply their actual evidence through `submit_integration` before independent candidate review.
 
 Read [operating instructions](docs/operations.md), [architecture/role contracts](docs/architecture.md), [review rubric](docs/review-rubric.md), and [compatibility findings](docs/compatibility.md). Copy `templates/AGENTS.md` into each target repository and replace placeholders. Add project-specific OpenCode overrides only deliberately; the reusable runtime config remains outside Git.
 
@@ -58,3 +60,31 @@ python3 tests/live_smoke.py
 ```
 
 Runtime state and worktrees are private local artifacts. No GitHub repository is created and nothing is pushed or published.
+
+
+The startup team has one planner, three workers (worker1–worker3), and three reviewers
+(reviewer, reviewer2, reviewer3), with seven concurrent model requests. Existing
+projects gain missing agents on startup. Requests addressed to reviewer select an
+available reviewer. Each reviewer has a separate scratch directory.
+
+Use `./workbench diagnose ~/Desktop/HoldemAI` for recent native session activity.
+The coordinator reattaches admitted executions after restart, retains uncertain
+delivery leases, and persists planner handoffs. When unfinished work has no active
+execution, recovery wakes the planner once per task version. Repeated inactivity
+at the same version remains visible for operator inspection.
+
+For isolated Linux execution with automatic guest package installation, see
+[the VM workflow](docs/vm.md). The host-side launcher is
+`python3 tools/workbench_vm.py`.
+
+### Live dashboard
+
+Run `python3 tools/workbench_vm.py dashboard HoldemAI` on your Mac and open
+http://127.0.0.1:8765. The dashboard shows every agent, outstanding requests,
+recent tool activity, task dependencies, review findings and durable events.
+It reads the running VM directly, so a coordinator restart or source sync is
+unnecessary. Snapshots refresh every five seconds after collection completes.
+The server listens on loopback. Its planner chat sends operator instructions through the coordinator and displays planner replies. Messages can start tool execution.
+
+Use `--port 8766` for another local port. For a local runtime instead of a VM,
+run `python3 -m coordinator.dashboard /absolute/path/to/project-state`.

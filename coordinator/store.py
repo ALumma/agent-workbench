@@ -60,6 +60,8 @@ class Store:
               session TEXT,active INTEGER DEFAULT 1);
             CREATE TABLE IF NOT EXISTS executions(id TEXT PRIMARY KEY,agent TEXT,session TEXT,
               state TEXT,payload TEXT,created REAL);
+            CREATE TABLE IF NOT EXISTS handoffs(
+              execution TEXT PRIMARY KEY,planner TEXT,task TEXT,delivered INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,
               kind TEXT,author TEXT,body TEXT,created REAL);
             ''')

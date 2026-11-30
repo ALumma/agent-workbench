@@ -15,16 +15,17 @@ from test_workflow import FakeOpenCode, P, W, R, WorkflowFixture
 
 
 class Adapter(unittest.TestCase):
-    def test_permissions_bind_exact_agent_and_reviewer_cannot_edit(self):
+    def test_roles_can_use_native_tools_and_only_their_own_bridge(self):
+        from fnmatch import fnmatchcase
         class Capture(OpenCode):
-            def api(self, method, path, body=None, timeout=40): self.body = body; return body
-        a = Capture(); a.create_session('sesx', '/tmp', 'reviewer', agent_id='reviewer')
-        rules = a.body['permissions']
-        self.assertEqual(rules[0], {'action': '*', 'resource': '*', 'effect': 'deny'})
-        self.assertEqual([r['action'] for r in rules[1:]], ['workbench_reviewer_*'])
-        a.create_session('sesy', '/tmp', 'worker', editing=True, agent_id='worker1')
-        actions = [r['action'] for r in a.body['permissions']]
-        self.assertIn('shell', actions); self.assertNotIn('workbench_worker2_*', actions)
+            def api(self, method, path, body=None, timeout=40):
+                return body
+        for role, agent in [('reviewer', 'reviewer'), ('planner', 'planner'), ('worker', 'worker1')]:
+            rules = Capture().create_session('sesx', '/tmp', role, agent_id=agent)['permissions']
+            for action in ['shell', 'webfetch', 'edit', 'read', 'execute', 'custom_plugin',
+                           f'workbench_{agent}_read_memory', 'workbench_operator_launch_agent']:
+                effects = [r['effect'] for r in rules if fnmatchcase(action, r['action'])]
+                self.assertEqual(effects[-1], 'deny' if action.startswith('workbench_operator_') else 'allow')
 
     def test_schema_probe_fails_closed(self):
         class Capture(OpenCode):
@@ -45,7 +46,7 @@ class Adapter(unittest.TestCase):
         self.assertLess(len(str(a).encode()), 104); self.assertNotEqual(a, b)
 
     def test_mcp_bridge_negotiates_and_authorizes(self):
-        with tempfile.TemporaryDirectory(dir='/private/tmp') as tmp:
+        with tempfile.TemporaryDirectory(dir=tempfile.gettempdir()) as tmp:
             root = Path(tmp); store = Store(root / 'state.db'); cap = root / 'cap'
             cap.write_text(store.issue('reviewer', 'reviewer')); cap.chmod(0o600)
             path = socket_path(root)
@@ -71,7 +72,7 @@ class Adapter(unittest.TestCase):
     def test_duplicate_start_preserves_active_password(self):
         import fcntl
         from coordinator.private_server import PrivateServer
-        with tempfile.TemporaryDirectory(dir='/private/tmp') as tmp:
+        with tempfile.TemporaryDirectory(dir=tempfile.gettempdir()) as tmp:
             root = Path(tmp); password = root / 'private-server.password'; password.write_text('sentinel')
             with (root / 'private-server.lock').open('w') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

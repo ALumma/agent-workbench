@@ -1,4 +1,6 @@
 """2.0.16 adapter: authenticated CLI transport, durable inbox, native idle wait."""
+import os
+import shutil
 import json
 import subprocess
 import urllib.request
@@ -17,8 +19,9 @@ class APIError(RuntimeError):
 
 
 class OpenCode:
-    def __init__(self, binary='/opt/homebrew/bin/opencode', server=None, password_file=None, mcp_config_file=None):
-        self.binary, self.server, self.password_file = binary, server, password_file
+    def __init__(self, binary=None, server=None, password_file=None, mcp_config_file=None):
+        self.binary = binary or os.environ.get('WORKBENCH_OPENCODE_BINARY') or shutil.which('opencode') or '/opt/homebrew/bin/opencode'
+        self.server, self.password_file = server, password_file
         self.mcp_config_file = mcp_config_file
 
     def api(self, method, path, body=None, timeout=40):
@@ -70,17 +73,13 @@ class OpenCode:
     def create_session(self, session_id, directory, role, model=None, editing=False, agent_id=None):
         if self.mcp_config_file:
             self.ensure_mcp(directory, agent_id or role)
-        permissions = [{'action': '*', 'resource': '*', 'effect': 'deny'}]
-        # Reviewer only sees coordinator evidence. No filesystem, shell, subagents,
-        # permission updates or arbitrary MCP servers. Worker gets local tools.
-        prefix = 'workbench_' + (agent_id or role)
-        actions = [prefix + '_*']
-        if role == 'planner':
-            actions += ['read', 'glob', 'grep']
-        if editing:
-            actions += ['read', 'glob', 'grep', 'edit', 'shell']
-        for action in actions:
-            permissions.append({'action': action, 'resource': '*', 'effect': 'allow'})
+        # Native and configured tools are available to all trusted project agents.
+        # Expose only the coordinator bridge belonging to this agent.
+        permissions = [
+            {'action': '*', 'resource': '*', 'effect': 'allow'},
+            {'action': 'workbench_*', 'resource': '*', 'effect': 'deny'},
+            {'action': 'workbench_' + (agent_id or role) + '_*', 'resource': '*', 'effect': 'allow'},
+        ]
         return self.api('POST', '/api/session', {'id': session_id, 'title': 'workbench ' + role,
             'agent': 'build', 'location': {'directory': str(directory)},
             'model': model or {'providerID': 'studio', 'id': 'deepseek-v41-flash'},

@@ -14,7 +14,7 @@ MAX_REQUEST = 1024 * 1024
 def socket_path(state):
     import hashlib
     import stat
-    root = Path('/private/tmp') / ('awb-' + str(os.getuid()))
+    root = (Path('/private/tmp') if os.uname().sysname == 'Darwin' else Path('/tmp')) / ('awb-' + str(os.getuid()))
     root.mkdir(mode=0o700, exist_ok=True)
     info = root.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -100,6 +100,7 @@ def serve(path, engine):
     if path.exists():
         raise GateError('Socket exists; stop active service or explicitly remove stale socket')
     with Server(path, engine) as server:
+        engine.recover_executions()
         try:
             server.serve_forever()
         finally:

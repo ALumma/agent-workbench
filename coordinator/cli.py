@@ -22,7 +22,7 @@ def load(state):
         config.update(json.loads(connection.read_text()))
     store = Store(state / 'state.db')
     trees = Worktrees(identity['repository'], config.get('worktrees', str(Path.home() / 'Developer/agent-worktrees' / identity['id'])))
-    engine = Engine(store, trees, config.get('max_workers', 2), config.get('max_requests', 1))
+    engine = Engine(store, trees, config.get('max_workers', 3), config.get('max_requests', 7))
     engine.adapter = OpenCode(server=config.get('opencode_server'), password_file=config.get('opencode_password_file'), mcp_config_file=state / 'opencode.json' if (state / 'opencode.json').exists() else None)
     return state, engine
 
@@ -35,6 +35,8 @@ def main():
     r = sub.add_parser('start'); r.add_argument('state'); r.add_argument('--fresh', action='store_true')
     r = sub.add_parser('call'); r.add_argument('state'); r.add_argument('agent'); r.add_argument('method'); r.add_argument('--args', default='{}')
     r = sub.add_parser('mcp'); r.add_argument('--socket', required=True); r.add_argument('--token-file', required=True)
+    r = sub.add_parser('diagnose'); r.add_argument('state'); r.add_argument('--execution')
+    r = sub.add_parser('health'); r.add_argument('state')
     r = sub.add_parser('status'); r.add_argument('state')
     sub.add_parser('probe')
     r = sub.add_parser('backup'); r.add_argument('state'); r.add_argument('destination')
@@ -44,6 +46,9 @@ def main():
         r = sub.add_parser(name); r.add_argument('state'); r.add_argument('id')
     a = p.parse_args()
     try:
+        if a.command == 'health':
+            from .health import report
+            print(report(a.state)); return
         if a.command == 'mcp':
             mcp.run(a.socket, a.token_file); return
         if a.command == 'probe':
@@ -55,6 +60,10 @@ def main():
             Store(state / 'state.db')
             print(state); return
         state, engine = load(a.state)
+        if a.command == 'diagnose':
+            from .diagnostics import report
+            print(report(engine, a.execution))
+            return
         if a.command == 'issue':
             token = engine.store.issue(a.agent, a.role)
             caps = state / 'capabilities'; caps.mkdir(mode=0o700, exist_ok=True)
@@ -68,6 +77,8 @@ def main():
                 f.write(token)
             print(json.dumps({'agent': a.agent, 'role': a.role, 'capability_file': str(target)}))
         elif a.command == 'start':
+            # Apply the requested team profile to existing projects as well.
+            engine.max_workers, engine.max_requests = 3, 7
             from .private_server import PrivateServer
             cfg = state / 'opencode.json'
             if not cfg.is_file():

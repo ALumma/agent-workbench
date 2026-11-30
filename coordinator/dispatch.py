@@ -8,20 +8,33 @@ class Dispatcher:
     def __init__(self, engine, adapter):
         self.engine, self.store, self.adapter = engine, engine.store, adapter
 
-    def reserve(self, agent, directory, text, editing=False, queue=False, task_id=None, parent=None):
+    def reserve(self, agent, directory, text, editing=False, queue=False, task_id=None, parent=None, handoff=None):
         with self.store.tx() as db:
+            if handoff:
+                pending = db.execute('SELECT delivered FROM handoffs WHERE execution=?', (handoff,)).fetchone()
+                if pending and pending['delivered']:
+                    return None
             a = db.execute('SELECT * FROM agents WHERE id=? AND active=1', (agent,)).fetchone()
             require(a, 'Unknown agent')
             require(not editing or a['role'] == 'worker', 'Only workers receive editing sessions')
             active = list(db.execute("SELECT agent FROM executions WHERE state IN ('reserved','sent','uncertain')"))
             require(queue or len(active) < self.engine.max_requests, 'Total model request concurrency limit')
             require(not db.execute("SELECT 1 FROM executions WHERE agent=? AND state IN ('queued','reserved','sent','uncertain')", (agent,)).fetchone(), 'Agent already has a reserved request')
+            if task_id and a['role'] == 'reviewer':
+                reviews = db.execute("""SELECT payload FROM executions WHERE
+                    state IN ('queued','reserved','sent','uncertain') AND agent IN
+                    (SELECT id FROM agents WHERE role='reviewer')""").fetchall()
+                require(not any(json.loads(row['payload']).get('task_id') == task_id
+                                for row in reviews), 'Task already has an active review')
             previous = db.execute('SELECT payload FROM executions WHERE agent=? ORDER BY created DESC LIMIT 1', (agent,)).fetchone()
-            reuse = bool(a['session']) and previous is not None and json.loads(previous['payload'])['directory'] == str(directory)
+            prior = json.loads(previous['payload']) if previous else {}
+            reuse = bool(a['session']) and prior.get('directory') == str(directory) and prior.get('tool_policy') == 2
             session = a['session'] if reuse else uid('ses')
             eid = uid('msg_')
-            payload = {'directory': str(directory), 'text': text, 'role': a['role'], 'editing': editing, 'new_session': not reuse, 'task_id': task_id, 'parent': parent}
+            payload = {'tool_policy': 2, 'directory': str(directory), 'text': text, 'role': a['role'], 'editing': editing, 'new_session': not reuse, 'task_id': task_id, 'parent': parent}
             db.execute('INSERT INTO executions VALUES(?,?,?,?,?,?)', (eid, agent, session, 'queued' if queue else 'reserved', json.dumps(payload), time.time()))
+            if handoff:
+                db.execute('UPDATE handoffs SET delivered=1 WHERE execution=?', (handoff,))
             db.execute('UPDATE agents SET session=? WHERE id=?', (session, agent))
             self.store.event(db, 'execution.reserved', agent, execution=eid, session=session)
         return eid

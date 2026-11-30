@@ -1,32 +1,33 @@
 #!/bin/sh
 set -eu
 usage() {
-    echo "Usage: ./workbench {start|fresh-start|status} TARGET_REPOSITORY" >&2
+    echo "Usage: ./workbench {start|fresh-start|status|health|diagnose} TARGET_REPOSITORY" >&2
     exit 2
 }
 [ "$#" -eq 2 ] || usage
-case "$1" in start|fresh-start|status) ;; *) usage ;; esac
+case "$1" in start|fresh-start|status|health|diagnose) ;; *) usage ;; esac
 repo=$(cd -- "$2" && pwd -P)
 cd -- "$(dirname -- "$0")"
 cli() { python3 -m coordinator.cli "$@"; }
 root=${WORKBENCH_STATE_ROOT:-"$HOME/.local/share/agent-workbench/projects"}
-if [ "$1" = status ]; then
+if [ "$1" = status ] || [ "$1" = health ] || [ "$1" = diagnose ]; then
     common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)
     id=$(cat "$common/agent-workbench-id") || exit 1
     case "$id" in *[!a-z0-9-]*|'') exit 1 ;; esac
-    exec python3 -m coordinator.cli status "$root/$id"
+    exec python3 -m coordinator.cli "$1" "$root/$id"
 fi
 state=$(cli register "$repo" --state-root "$root")
-if [ ! -f "$state/opencode.json" ]; then
-    for agent in operator planner worker1 reviewer; do
-        role=$agent
-        [ "$agent" != worker1 ] || role=worker
-        if [ ! -f "$state/capabilities/$agent" ]; then
-            cli issue "$state" "$agent" "$role"
-        fi
-    done
-    cli bridge-config "$state" planner worker1 reviewer
-fi
+for agent in operator planner worker1 worker2 worker3 reviewer reviewer2 reviewer3; do
+    case "$agent" in
+        worker*) role=worker ;;
+        reviewer*) role=reviewer ;;
+        *) role=$agent ;;
+    esac
+    if [ ! -f "$state/capabilities/$agent" ]; then
+        cli issue "$state" "$agent" "$role"
+    fi
+done
+cli bridge-config "$state" planner worker1 worker2 worker3 reviewer reviewer2 reviewer3
 if [ "$1" = fresh-start ]; then
     exec python3 -m coordinator.cli start "$state" --fresh
 fi
