@@ -4,6 +4,16 @@ Reusable, review-gated software engineering with OpenCode 2.0.16 and SQLite. The
 
 No third-party Python dependencies. Python 3.11+, Git and the existing OpenCode installation are required. Run commands from this checkout, or install with `python3 -m pip install -e .` in a virtual environment.
 
+Start a project from this checkout with one command:
+
+```sh
+./workbench start ~/Desktop/HoldemAI
+```
+
+First startup registers the repository and configures an operator, planner, worker and reviewer. Later starts reuse its state and bridge configuration. Keep that terminal open. In a second terminal in this checkout, use `./workbench status ~/Desktop/HoldemAI` to inspect progress. Starting the service leaves dispatch and recovery under your control. For a custom state directory, set `WORKBENCH_STATE_ROOT` to the projects root for both commands.
+
+For manual setup or extra workers, use the underlying CLI:
+
 ```sh
 python3 -m unittest discover -s tests -v
 python3 -m coordinator.cli probe

@@ -22,7 +22,7 @@ def load(state):
         config.update(json.loads(connection.read_text()))
     store = Store(state / 'state.db')
     trees = Worktrees(identity['repository'], config.get('worktrees', str(Path.home() / 'Developer/agent-worktrees' / identity['id'])))
-    engine = Engine(store, trees, config.get('max_workers', 2), config.get('max_requests', 1), config.get('max_revisions', 3))
+    engine = Engine(store, trees, config.get('max_workers', 2), config.get('max_requests', 1))
     engine.adapter = OpenCode(server=config.get('opencode_server'), password_file=config.get('opencode_password_file'), mcp_config_file=state / 'opencode.json' if (state / 'opencode.json').exists() else None)
     return state, engine
 

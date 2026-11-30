@@ -11,4 +11,4 @@ Review task/version/revision exactly. Return approve or changes_requested with f
 - Tests: reproducible commands/results, meaningful negative cases, no invented evidence.
 - Rationale: alternatives considered and remaining risks explicit.
 
-Do not modify the submission. Reject with concrete evidence. Three rejected submissions block a task for human resolution. Review decisions can be disputed by messages and superseded by a new revision, with the old audit retained. Review the integrated candidate separately; do not recursively review review decisions.
+Do not modify the submission. Reject with concrete evidence. Review iterations have no numerical limit. Review decisions can be disputed by messages and superseded by a new revision, with the old audit retained. Review the integrated candidate separately; do not recursively review review decisions.
