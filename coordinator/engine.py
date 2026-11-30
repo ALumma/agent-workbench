@@ -10,7 +10,7 @@ PLAN_FIELDS = ('acceptance', 'dependencies', 'contracts', 'risks', 'investigatio
 
 class Engine:
     def __init__(self, store, worktrees=None, max_workers=2, max_requests=1):
-        require(1 <= max_workers <= 2, 'Initial worker limit must be one or two')
+        require(1 <= max_workers <= 3, 'Worker limit must be between one and three')
         require(max_requests >= 1, 'Limits must be positive')
         self.store, self.worktrees = store, worktrees
         self.max_workers, self.max_requests = max_workers, max_requests
@@ -289,6 +289,14 @@ class Engine:
         from .dispatch import Dispatcher
         from .opencode import OpenCode
         t = self.get_task(actor, task_id)
+        if agent == 'reviewer':
+            with self.store.connect() as db:
+                available = db.execute("""SELECT id FROM agents WHERE role='reviewer' AND active=1
+                    AND id NOT IN (SELECT agent FROM executions
+                    WHERE state IN ('queued','reserved','sent','uncertain'))
+                    ORDER BY id LIMIT 1""").fetchone()
+            require(available, 'All reviewers are busy')
+            agent = available['id']
         with self.store.connect() as db:
             a = db.execute('SELECT role FROM agents WHERE id=? AND active=1', (agent,)).fetchone()
         require(a and a['role'] in ('worker', 'reviewer'), 'Only worker/reviewer dispatch')
@@ -297,12 +305,12 @@ class Engine:
             directory = t['worktree']
         else:
             require(t['state'] == 'awaiting_review', 'Task is not reviewable')
-            directory = str(self.store.path.parent / 'reviewer')
+            directory = str(self.store.path.parent / agent)
             Path(directory).mkdir(exist_ok=True)
         roles = Path(__file__).resolve().parent.parent / 'agents'
         prompt = (roles / (a['role'] + '.md')).read_text()
         if a['role'] == 'reviewer':
-            prompt += (f"\nReview {task_id}, revision {t['revision']}, expected_version {t['version']}. "
+            prompt += (f"\nTarget repository: {self.worktrees.repo}. Use a disposable checkout for tests.\nReview {task_id}, revision {t['revision']}, expected_version {t['version']}. "
                        "Use read_submission from cursor 0, then use the returned submission_version "
                        "and next_cursor until next_cursor is null. Use review_evidence for code patches.")
         else:
@@ -359,6 +367,8 @@ class Engine:
                             self.store.change(db, task, failures=failures, state=state)
                             self.store.event(db, 'execution.incomplete', row['agent'], task=tid, execution=execution, state=state)
                 if parent:
+                    with self.store.tx() as db:
+                        db.execute('INSERT OR IGNORE INTO handoffs VALUES(?,?,?,0)', (execution, parent, tid))
                     self._wake_planner(dispatcher, parent, tid, execution)
             except Exception:
                 with self.store.tx() as db:
@@ -393,8 +403,57 @@ class Engine:
                         "Read the latest reviews entry for this task. Address each blocking finding "
                         "on the same task ID, then request review of the revised submission. "
                         "For worker-owned changes, request the assigned worker.")
-            eid = dispatcher.reserve(planner, self.worktrees.repo, text, queue=True)
-        self._run_execution(dispatcher, eid)
+            eid = dispatcher.reserve(planner, self.worktrees.repo, text, queue=True, handoff=execution)
+        if eid:
+            self._run_execution(dispatcher, eid)
+
+    def recover_executions(self):
+        """Reattach admitted requests and retry durable planner handoffs."""
+        import threading
+        from .dispatch import Dispatcher
+        dispatcher = Dispatcher(self, self.adapter)
+
+        def recover():
+            # Reconstruct handoffs lost between the idle commit and notification.
+            with self.store.tx() as db:
+                idle = db.execute("SELECT * FROM executions WHERE state='idle'").fetchall()
+                for row in idle:
+                    payload = json.loads(row['payload'])
+                    if payload.get('parent') and payload.get('task_id'):
+                        later = db.execute("SELECT 1 FROM executions WHERE agent=? AND created>? LIMIT 1",
+                                           (payload['parent'], row['created'])).fetchone()
+                        if not later:
+                            db.execute('INSERT OR IGNORE INTO handoffs VALUES(?,?,?,0)',
+                                       (row['id'], payload['parent'], payload['task_id']))
+            while True:
+                try:
+                    with self.store.connect() as db:
+                        active = db.execute("SELECT id FROM executions WHERE state IN ('queued','reserved','sent','uncertain')").fetchall()
+                    for row in active:
+                        state = dispatcher.reconcile(row['id'])
+                        if state != 'uncertain':
+                            self._run_execution(dispatcher, row['id'])
+                    with self.store.tx() as db:
+                        busy = db.execute("SELECT 1 FROM executions WHERE state IN ('queued','reserved','sent','uncertain') LIMIT 1").fetchone()
+                        if not busy:
+                            plan = db.execute("SELECT value FROM meta WHERE key='current_plan'").fetchone()
+                            current = json.loads(plan['value']) if plan else None
+                            task = db.execute("""SELECT id,version FROM tasks WHERE
+                                state NOT IN ('accepted','integrated','cancelled')
+                                AND (kind!='plan' OR id=?) ORDER BY rowid DESC LIMIT 1""", (current,)).fetchone()
+                            planner = db.execute("SELECT id FROM agents WHERE role='planner' AND active=1 ORDER BY id LIMIT 1").fetchone()
+                            if task and planner:
+                                key = 'recovery:' + task['id'] + ':' + str(task['version'])
+                                db.execute('INSERT OR IGNORE INTO handoffs VALUES(?,?,?,0)',
+                                           (key, planner['id'], task['id']))
+                        pending = db.execute('SELECT * FROM handoffs WHERE delivered=0').fetchall()
+                    for row in pending:
+                        self._wake_planner(dispatcher, row['planner'], row['task'], row['execution'])
+                except Exception:
+                    # Preserve leases and pending handoffs for the next pass.
+                    pass
+                time.sleep(5)
+        threading.Thread(target=recover, daemon=True).start()
 
     def launch_agent(self, actor, agent, directory, text, editing=False):
         from .dispatch import Dispatcher

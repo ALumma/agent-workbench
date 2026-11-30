@@ -10,7 +10,7 @@ Planner owns plans, task creation, dependencies, accepted decisions, assignments
 
 Workers receive one bounded deliverable at a time in a dedicated branch/worktree. They read task memory on start/resume, append findings/proposals with provenance, and submit a commit SHA, changed file list, test evidence, rationale/alternatives, and risks. They cannot assign, accept, or review. Peer messages convey information, never scope changes.
 
-Reviewer uses the written rubric, cannot approve its own work, and cannot edit reviewed code. It receives commit content through coordinator-generated read-only evidence; all native OpenCode tools are denied except the coordinator MCP read/review/message tools. Tests run separately under operator control in a disposable checkout; test output is evidence, not a claim of filesystem sandboxing. Review decisions carry the exact task version and revision. No recursive review of review. Review iterations and explicit worker retries have no numerical limit.
+Reviewer uses the written rubric, cannot approve its own work, and must preserve reviewed code. All roles have shell, web fetch and other configured tools. Reviewers run tests in a disposable checkout; test output is evidence, not a claim of filesystem sandboxing. Review decisions carry the exact task version and revision. No recursive review of review. Review iterations and explicit worker retries have no numerical limit.
 
 A block is a coherent deliverable: a plan, implementation commit, or integration candidate. Approval never follows from session idle, a partial response, or a success claim.
 
@@ -25,7 +25,7 @@ blocked, failed and cancelled release worker ownership; retry is explicit and bo
 
 ## Interfaces and storage
 
-One private SQLite WAL database per UUID project identity, outside source/worktrees. Registration stores canonical repository path and a persistent ID file in Git's common directory. Copying repositories requires explicit new identity. Agent access is through role-bound capability files and the Unix socket (0600); capabilities are never Studio/service credentials. SQLite is not exposed as a model tool. Same-OS-user shell access is not a hostile-agent security boundary; deployments requiring adversarial isolation need distinct OS/container identities. Reviewer has no shell or filesystem editing tools.
+One private SQLite WAL database per UUID project identity, outside source/worktrees. Registration stores canonical repository path and a persistent ID file in Git's common directory. Copying repositories requires explicit new identity. Agent access is through role-bound capability files and the Unix socket (0600); capabilities are never Studio/service credentials. SQLite is not exposed as a model tool. Same-OS-user shell access is not a hostile-agent security boundary; deployments requiring adversarial isolation need distinct OS/container identities. Reviewer independence depends on trusted use of the shell.
 
 Task submission fields: task_id, expected_version, revision, files, tests, rationale, risks. Review fields: task_id, expected_version, revision, verdict, findings; blocking findings prevent approval. Findings distinguish severity and blocking status. Memory stores proposals separately from planner-accepted decisions, with author/task provenance. Durable messages bind sender, recipient, optional task, and a stable OpenCode msg_ ID. An outbox persists before network delivery; uncertain delivery is reconciled before retry.
 

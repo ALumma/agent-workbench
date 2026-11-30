@@ -2,6 +2,7 @@
 import fcntl
 import os
 import re
+import shutil
 import socket
 import subprocess
 import time
@@ -11,8 +12,9 @@ from .store import require, GateError
 
 
 class PrivateServer:
-    def __init__(self, state, config, directory, binary='/opt/homebrew/bin/opencode'):
-        self.state, self.config, self.directory, self.binary = Path(state), Path(config), Path(directory), binary
+    def __init__(self, state, config, directory, binary=None):
+        self.state, self.config, self.directory = Path(state), Path(config), Path(directory)
+        self.binary = binary or os.environ.get('WORKBENCH_OPENCODE_BINARY') or shutil.which('opencode') or '/opt/homebrew/bin/opencode'
         self.process = self.log = self.lock = None
 
     def __enter__(self):
