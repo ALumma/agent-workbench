@@ -1,0 +1,19 @@
+{
+  "started_at": 1815594.294853071,
+  "ended_at": 1815594.694280368,
+  "elapsed_seconds": 0.3994272970594466,
+  "ttft_seconds": 0.26663814508356154,
+  "first_content_seconds": 0.26664797798730433,
+  "stream_span_seconds": 0.13242498296312988,
+  "observed_stream_tokens_per_second": 52.860116296552285,
+  "completion_tokens": 8,
+  "reasoning_tokens": 0,
+  "prompt_tokens": 3897,
+  "cached_prompt_tokens": 3897,
+  "finish_reason": "length",
+  "chunks": 5,
+  "content_characters": 30,
+  "reasoning_characters": 0,
+  "output_sha256": "f8c69e39863becaf7940bf2a79f8de760f99964ee2d659a1f9d07c1a21ab4d06",
+  "error": null
+}

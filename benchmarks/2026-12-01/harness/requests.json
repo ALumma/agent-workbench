@@ -1,0 +1,134 @@
+[
+  {
+    "trial": 0,
+    "concurrency": 1,
+    "start": 1815715.626899365,
+    "end": 1815727.860442645,
+    "seconds": 12.233543279813603,
+    "generated_tokens": 512,
+    "prompt_tokens": 2313,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 0,
+    "concurrency": 3,
+    "start": 1815727.87353907,
+    "end": 1815752.298980762,
+    "seconds": 24.4254416921176,
+    "generated_tokens": 512,
+    "prompt_tokens": 2311,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 0,
+    "concurrency": 3,
+    "start": 1815727.873750446,
+    "end": 1815752.298101759,
+    "seconds": 24.42435131315142,
+    "generated_tokens": 512,
+    "prompt_tokens": 2310,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 0,
+    "concurrency": 3,
+    "start": 1815727.87348157,
+    "end": 1815752.296615836,
+    "seconds": 24.423134265933186,
+    "generated_tokens": 512,
+    "prompt_tokens": 2313,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 1,
+    "concurrency": 3,
+    "start": 1815752.31498074,
+    "end": 1815776.778181701,
+    "seconds": 24.463200961006805,
+    "generated_tokens": 512,
+    "prompt_tokens": 2312,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 1,
+    "concurrency": 3,
+    "start": 1815752.315032323,
+    "end": 1815776.777737532,
+    "seconds": 24.462705209152773,
+    "generated_tokens": 512,
+    "prompt_tokens": 2311,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 1,
+    "concurrency": 3,
+    "start": 1815752.314862531,
+    "end": 1815776.777429156,
+    "seconds": 24.46256662509404,
+    "generated_tokens": 512,
+    "prompt_tokens": 2312,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 1,
+    "concurrency": 1,
+    "start": 1815776.786171106,
+    "end": 1815784.957218379,
+    "seconds": 8.171047273091972,
+    "generated_tokens": 512,
+    "prompt_tokens": 2311,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 2,
+    "concurrency": 1,
+    "start": 1815784.962800775,
+    "end": 1815794.289345334,
+    "seconds": 9.326544559095055,
+    "generated_tokens": 512,
+    "prompt_tokens": 2318,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 2,
+    "concurrency": 3,
+    "start": 1815794.3024013,
+    "end": 1815812.795322197,
+    "seconds": 18.492920896969736,
+    "generated_tokens": 512,
+    "prompt_tokens": 2311,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 2,
+    "concurrency": 3,
+    "start": 1815794.301999215,
+    "end": 1815802.682465162,
+    "seconds": 8.380465946858749,
+    "generated_tokens": 6,
+    "prompt_tokens": 2314,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  },
+  {
+    "trial": 2,
+    "concurrency": 3,
+    "start": 1815794.301901715,
+    "end": 1815812.849321041,
+    "seconds": 18.547419325914234,
+    "generated_tokens": 512,
+    "prompt_tokens": 2311,
+    "assistant_messages": 1,
+    "tool_calls": 0
+  }
+]

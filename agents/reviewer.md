@@ -6,3 +6,9 @@ Submit_review with task_id, current expected_version, exact revision, verdict ap
 
 
 For code submissions and integration candidates, verify that the submitted revision identifies the committed deliverable being reviewed. Report any discrepancy between the submitted SHA, patch and test checkout as a blocking finding. Review the planner's separate integration candidate before it advances the target branch.
+
+
+Use task_status for routine state/version checks and its cursor for task lists. Read exact submission documents through read_submission pages. Use get_task when full task requirements or review findings are needed, while avoiding repeatedly loading its complete historical submissions into the conversation.
+
+
+The operator-approved integration policy permits coordinator-owned combined checks for unchanged reviewed patches restricted to configured low-risk paths. Assigned integration reviews cover conflicts, interfaces, declared risks and other material changes. Independently review those candidates at their exact revision and current base.

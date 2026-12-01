@@ -22,7 +22,9 @@ def load(state):
         config.update(json.loads(connection.read_text()))
     store = Store(state / 'state.db')
     trees = Worktrees(identity['repository'], config.get('worktrees', str(Path.home() / 'Developer/agent-worktrees' / identity['id'])))
-    engine = Engine(store, trees, config.get('max_workers', 3), config.get('max_requests', 7))
+    engine = Engine(store, trees, config.get('max_workers', 3), config.get('max_requests', 2))
+    engine.integration_checks = config.get('integration_checks', [])
+    engine.mechanical_integration_paths = config.get('mechanical_integration_paths', [])
     engine.adapter = OpenCode(server=config.get('opencode_server'), password_file=config.get('opencode_password_file'), mcp_config_file=state / 'opencode.json' if (state / 'opencode.json').exists() else None)
     return state, engine
 
@@ -41,7 +43,7 @@ def main():
     sub.add_parser('probe')
     r = sub.add_parser('backup'); r.add_argument('state'); r.add_argument('destination')
     r = sub.add_parser('bridge-config'); r.add_argument('state'); r.add_argument('agents', nargs='+')
-    r = sub.add_parser('dispatch'); r.add_argument('state'); r.add_argument('agent'); r.add_argument('directory'); r.add_argument('prompt_file'); r.add_argument('--editing', action='store_true')
+    r = sub.add_parser('dispatch'); r.add_argument('state'); r.add_argument('agent'); r.add_argument('directory'); r.add_argument('prompt_file'); r.add_argument('--editing', action='store_true'); r.add_argument('--fresh-session', action='store_true')
     for name in ('wait', 'reconcile', 'deliver-message', 'reconcile-message'):
         r = sub.add_parser(name); r.add_argument('state'); r.add_argument('id')
     a = p.parse_args()
@@ -77,8 +79,6 @@ def main():
                 f.write(token)
             print(json.dumps({'agent': a.agent, 'role': a.role, 'capability_file': str(target)}))
         elif a.command == 'start':
-            # Apply the requested team profile to existing projects as well.
-            engine.max_workers, engine.max_requests = 3, 7
             from .private_server import PrivateServer
             cfg = state / 'opencode.json'
             if not cfg.is_file():
@@ -130,7 +130,7 @@ def main():
         else:
             if a.command == 'dispatch':
                 token = (state / 'capabilities' / 'operator').read_text().strip()
-                value = service.request(service.socket_path(state), token, 'launch_agent', {'agent': a.agent, 'directory': a.directory, 'text': Path(a.prompt_file).read_text(), 'editing': a.editing})
+                value = service.request(service.socket_path(state), token, 'launch_agent', {'agent': a.agent, 'directory': a.directory, 'text': Path(a.prompt_file).read_text(), 'editing': a.editing, 'fresh_session': a.fresh_session})
             else:
                 token = (state / 'capabilities' / 'operator').read_text().strip()
                 if a.command == 'wait':

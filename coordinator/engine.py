@@ -15,11 +15,38 @@ class Engine:
         self.store, self.worktrees = store, worktrees
         self.max_workers, self.max_requests = max_workers, max_requests
         self._running = set()
+        self.integration_checks = []
+        self.mechanical_integration_paths = []
 
     def call(self, actor, method, args):
         require(method in TOOLS, 'Unknown tool')
         require(actor['role'] in TOOLS[method]['roles'], 'Role cannot call this tool')
         return getattr(self, method)(actor, **args)
+
+    @staticmethod
+    def workflow_paused(db):
+        row = db.execute("SELECT value FROM meta WHERE key='workflow_paused'").fetchone()
+        return bool(row and json.loads(row[0]))
+
+    def pause_workflow(self, actor, reason):
+        require(reason, 'Pause reason required')
+        with self.store.tx() as db:
+            db.execute("INSERT INTO meta VALUES('workflow_paused','true') ON CONFLICT(key) DO UPDATE SET value='true'")
+            active = db.execute("SELECT id FROM executions WHERE state IN ('reserved','sent','uncertain')").fetchall()
+            self.store.event(db, 'workflow.paused', actor['id'], reason=reason)
+        results = []
+        for row in active:
+            try:
+                results.append(self.interrupt_execution(actor, row['id'], reason))
+            except Exception:
+                results.append({'execution': row['id'], 'state': 'unresolved; lease retained'})
+        return {'paused': True, 'executions': results}
+
+    def resume_workflow(self, actor):
+        with self.store.tx() as db:
+            db.execute("DELETE FROM meta WHERE key='workflow_paused'")
+            self.store.event(db, 'workflow.resumed', actor['id'])
+        return {'paused': False}
 
     def get_task(self, actor, task_id=None):
         with self.store.connect() as db:
@@ -30,6 +57,32 @@ class Engine:
                 t['submissions'] = [dict(r) for r in db.execute('SELECT * FROM submissions WHERE task=? ORDER BY version', (task_id,))]
                 return t
             return [dict(r) for r in db.execute('SELECT * FROM tasks ORDER BY rowid')]
+
+    def task_status(self, actor, task_id=None, cursor=0):
+        """Compact workflow state; full evidence remains available through paged tools."""
+        require(isinstance(cursor, int) and cursor >= 0, 'Invalid cursor')
+        fields = ('id', 'kind', 'title', 'state', 'version', 'owner', 'revision', 'attempts', 'failures')
+        with self.store.connect() as db:
+            plan = db.execute("SELECT value FROM meta WHERE key='current_plan'").fetchone()
+            current_plan = json.loads(plan[0]) if plan else None
+            if task_id:
+                task = self.store.task(db, task_id)
+                result = {key: task[key] for key in fields}
+                result['current_plan'] = current_plan
+                result['dependencies'] = [dict(row) for row in db.execute(
+                    "SELECT t.id,t.state FROM deps d JOIN tasks t ON t.id=d.dependency WHERE d.task=?",
+                    (task_id,))]
+                review = db.execute("SELECT author,verdict,version,revision FROM reviews WHERE task=? ORDER BY rowid DESC LIMIT 1",
+                                    (task_id,)).fetchone()
+                result['latest_review'] = dict(review) if review else None
+                submission = db.execute('SELECT version FROM submissions WHERE task=? ORDER BY version DESC LIMIT 1',
+                                        (task_id,)).fetchone()
+                result['submission_version'] = submission[0] if submission else None
+                return result
+            rows = db.execute('SELECT ' + ','.join(fields) + ' FROM tasks ORDER BY rowid LIMIT 26 OFFSET ?',
+                              (cursor,)).fetchall()
+            return {'tasks': [dict(row) for row in rows[:25]], 'current_plan': current_plan,
+                    'next_cursor': cursor + 25 if len(rows) > 25 else None}
 
     def create_task(self, actor, task_id, kind, title, spec, dependencies=None):
         import re
@@ -125,6 +178,7 @@ class Engine:
             db.execute('INSERT INTO submissions VALUES(?,?,?,?,?,?,?)', (uid('submission-'), task_id, t['version'] + 1, revision, json.dumps(artifact), actor['id'], time.time()))
             self.store.change(db, t, state='awaiting_review', revision=revision, artifact=json.dumps(artifact), owner=actor['id'])
             self.store.event(db, 'work.submitted', actor['id'], task=task_id, revision=revision)
+        self._finish_submitted_turn(actor, task_id)
         return self.get_task(actor, task_id)
 
     def submit_review(self, actor, task_id, expected_version, revision, verdict, findings):
@@ -143,7 +197,39 @@ class Engine:
             state = 'approved' if verdict == 'approve' else 'changes_requested'
             self.store.change(db, t, state=state, attempts=attempts)
             self.store.event(db, 'review.' + verdict, actor['id'], task=task_id, revision=revision, state=state)
+        self._finish_submitted_turn(actor, task_id)
         return self.get_task(actor, task_id)
+
+    def _finish_submitted_turn(self, actor, task_id):
+        """A persisted worker submission or review terminates its bounded native turn."""
+        if actor['role'] not in ('worker', 'reviewer'):
+            return
+        adapter = getattr(self, 'adapter', None)
+        if adapter is None:
+            return
+        with self.store.connect() as db:
+            rows = db.execute("SELECT id,session,payload FROM executions WHERE agent=? AND state='sent'",
+                              (actor['id'],)).fetchall()
+        matches = [row for row in rows if json.loads(row['payload']).get('task_id') == task_id]
+        if not matches:
+            return
+        row = matches[0]
+        import threading
+
+        def finish():
+            try:
+                # Task state is committed before this request. The existing native
+                # idle waiter releases capacity and performs the durable handoff.
+                adapter.api('POST', '/api/session/' + row['session'] + '/interrupt')
+                with self.store.tx() as db:
+                    self.store.event(db, 'execution.turn_close_requested', actor['id'],
+                                     execution=row['id'], task=task_id)
+            except Exception:
+                with self.store.tx() as db:
+                    self.store.event(db, 'execution.turn_close_failed', actor['id'],
+                                     execution=row['id'], task=task_id)
+
+        threading.Thread(target=finish, daemon=True).start()
 
     def accept_task(self, actor, task_id, expected_version):
         with self.store.tx() as db:
@@ -204,6 +290,79 @@ class Engine:
             self.store.change(db, t, state='awaiting_review', artifact=json.dumps(a))
             self.store.event(db, 'integration.submitted', actor['id'], task=task_id)
         return self.get_task(actor, task_id)
+
+    def check_integration(self, actor, task_id, expected_version):
+        """Approve only an unchanged, low-risk reviewed patch after automatic checks."""
+        import fcntl
+        from fnmatch import fnmatchcase
+        from pathlib import Path
+        from .checks import run_checks
+        if not self.integration_checks or not self.mechanical_integration_paths:
+            return {'requires_review': True, 'reason': 'Automatic integration checks and low-risk paths are not configured'}
+        require(isinstance(self.integration_checks, list) and isinstance(self.mechanical_integration_paths, list)
+                and all(isinstance(pattern, str) and pattern for pattern in self.mechanical_integration_paths), 'Invalid integration-check configuration')
+        lock_path = self.store.path.parent / ('integration-check-' + hashlib.sha256(task_id.encode()).hexdigest()[:16] + '.lock')
+        with lock_path.open('a') as lock:
+            lock_path.chmod(0o600)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {'requires_review': True, 'reason': 'Integration checks are already running'}
+            with self.store.connect() as db:
+                task = self.store.task(db, task_id, expected_version)
+                require(task['kind'] == 'integration' and task['state'] == 'awaiting_review', 'Candidate is not awaiting review')
+                artifact = json.loads(task['artifact'])
+                source = self.store.task(db, artifact['source_task'])
+                require(source['state'] == 'accepted' and source['revision'] == artifact['source_revision'], 'Source approval changed')
+                self._dependencies(db, task)
+                live_reviews = db.execute("SELECT payload FROM executions WHERE state IN ('queued','reserved','sent','uncertain') AND agent IN (SELECT id FROM agents WHERE role='reviewer')").fetchall()
+            if any(json.loads(row['payload']).get('task_id') == task_id for row in live_reviews):
+                return {'requires_review': True, 'reason': 'An independent review is already assigned'}
+            if artifact.get('risks'):
+                return {'requires_review': True, 'reason': 'Integration risks were declared'}
+            files = artifact['files']
+            high_risk = ('include/**', '*.h', '*.hpp', '*.proto', '*schema*',
+                         '*contract*', '*auth*', '*permission*', '*runner*',
+                         '*migration*', '*CMakeLists.txt', '*pyproject.toml', '*package*.json',
+                         '*requirements*', '*Cargo.toml', '.github/**')
+            if any(fnmatchcase(file.lower(), pattern.lower()) for file in files for pattern in high_risk):
+                return {'requires_review': True, 'reason': 'Interface, dependency, security or other material-risk files changed'}
+            if not all(any(fnmatchcase(file, pattern) for pattern in self.mechanical_integration_paths) for file in files):
+                return {'requires_review': True, 'reason': 'Changes are outside configured low-risk paths'}
+            def verify_candidate():
+                require(not git(self.worktrees.repo, 'status', '--porcelain'), 'Target checkout must be clean')
+                self.worktrees.verify(source, source['revision'], json.loads(source['artifact'])['files'])
+                self.worktrees.verify(task, task['revision'], files)
+                require(git(self.worktrees.repo, 'rev-parse', 'HEAD') == task['base'], 'Target advanced; create a fresh candidate')
+                require(git(self.worktrees.repo, 'symbolic-ref', 'HEAD') == artifact['target_branch'], 'Target branch changed')
+                original = git(self.worktrees.repo, 'diff', '--binary', '--no-ext-diff', '--no-textconv', source['base'], source['revision'], '--')
+                candidate = git(self.worktrees.repo, 'diff', '--binary', '--no-ext-diff', '--no-textconv', task['base'], task['revision'], '--')
+                require(original == candidate, 'Integration patch differs from approved source; independent review required')
+            verify_candidate()
+            checks = run_checks(task['worktree'], self.integration_checks)
+            if any(row['exit_code'] or row['timed_out'] for row in checks):
+                with self.store.tx() as db:
+                    self.store.event(db, 'integration.checks_failed', 'coordinator', task=task_id, revision=task['revision'])
+                return {'requires_review': True, 'reason': 'Combined checks failed', 'checks': checks}
+            with self.store.tx() as db:
+                current = self.store.task(db, task_id, expected_version)
+                require(current['state'] == 'awaiting_review' and current['revision'] == task['revision'], 'Candidate changed during checks')
+                current_source = self.store.task(db, source['id'])
+                require(current_source['state'] == 'accepted' and current_source['revision'] == source['revision'], 'Source changed during checks')
+                self._dependencies(db, current)
+                active_reviews = db.execute("SELECT payload FROM executions WHERE state IN ('queued','reserved','sent','uncertain') AND agent IN (SELECT id FROM agents WHERE role='reviewer')").fetchall()
+                require(not any(json.loads(row['payload']).get('task_id') == task_id for row in active_reviews),
+                        'An independent review was assigned while checks ran')
+                verify_candidate()
+                findings = [{'severity': 'info', 'blocking': False,
+                    'evidence': json.dumps({'policy': 'unchanged-low-risk-patch', 'source_task': source['id'],
+                                            'source_revision': source['revision'], 'checks': checks})}]
+                db.execute('INSERT INTO reviews VALUES(?,?,?,?,?,?,?,?)',
+                           (uid('check-'), task_id, current['version'], current['revision'],
+                            'coordinator:checks', 'approve', json.dumps(findings), time.time()))
+                self.store.change(db, current, state='approved')
+                self.store.event(db, 'integration.automatically_checked', 'coordinator', task=task_id, revision=current['revision'])
+            return {'requires_review': False, 'task': self.task_status(actor, task_id), 'checks_passed': len(checks)}
 
     def integrate(self, actor, task_id, expected_version):
         with self.store.tx() as db:
@@ -338,7 +497,9 @@ class Engine:
                             row = db.execute('SELECT * FROM executions WHERE id=?', (execution,)).fetchone()
                             active = db.execute("SELECT count(*) FROM executions WHERE state IN ('reserved','sent','uncertain')").fetchone()[0]
                             first = db.execute("SELECT id FROM executions WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
-                        if row['state'] != 'queued' or (active < self.max_requests and first and first[0] == execution):
+                        with self.store.connect() as db:
+                            paused = self.workflow_paused(db)
+                        if not paused and (row['state'] != 'queued' or (active < self.max_requests and first and first[0] == execution)):
                             break
                         self.store.condition.wait()
                     if row['state'] in ('queued', 'reserved'):
@@ -380,6 +541,9 @@ class Engine:
         threading.Thread(target=run, daemon=True).start()
 
     def _wake_planner(self, dispatcher, planner, task_id, execution):
+        with self.store.connect() as db:
+            if self.workflow_paused(db):
+                return
         # A planner may still be ending the turn that queued this child. Wait
         # for its idle event before admitting a new request on the same session.
         with self.store.condition:
@@ -389,7 +553,7 @@ class Engine:
                 if not active:
                     break
                 self.store.condition.wait()
-            text = 'Coordinator event: execution ' + execution + ' became idle for task ' + str(task_id) + '. Read get_task, read_memory, read_messages and durable events before deciding the next action. Idle is not acceptance. Review submitted work, handle incomplete work with bounded recovery, or escalate. Queue bounded child work and end your turn to release the inference slot.'
+            text = 'Coordinator event: execution ' + execution + ' became idle for task ' + str(task_id) + '. Read task_status, read_memory, read_messages and durable events before deciding the next action. Use paged read_submission for the current document; retrieve get_task only when full requirements or review findings are needed. Idle is not acceptance. Review submitted work, handle incomplete work with bounded recovery, or escalate. Queue bounded child work and end your turn to release the inference slot.'
             with self.store.connect() as db:
                 task = self.store.task(db, task_id)
             if task['state'] == 'approved':
@@ -428,7 +592,11 @@ class Engine:
             while True:
                 try:
                     with self.store.connect() as db:
+                        paused = self.workflow_paused(db)
                         active = db.execute("SELECT id FROM executions WHERE state IN ('queued','reserved','sent','uncertain')").fetchall()
+                    if paused:
+                        time.sleep(5)
+                        continue
                     for row in active:
                         state = dispatcher.reconcile(row['id'])
                         if state != 'uncertain':
@@ -455,7 +623,7 @@ class Engine:
                 time.sleep(5)
         threading.Thread(target=recover, daemon=True).start()
 
-    def launch_agent(self, actor, agent, directory, text, editing=False):
+    def launch_agent(self, actor, agent, directory, text, editing=False, fresh_session=False):
         from .dispatch import Dispatcher
         from .opencode import OpenCode
         require(not editing, 'Use assigned task request_agent for editing workers')
@@ -463,7 +631,7 @@ class Engine:
             a = db.execute('SELECT role FROM agents WHERE id=?', (agent,)).fetchone()
         require(a and a['role'] == 'planner', 'Bootstrap launches only planner; workers/reviewers require task gates')
         dispatcher = Dispatcher(self, getattr(self, 'adapter', None) or OpenCode())
-        execution = dispatcher.reserve(agent, directory, text, queue=True)
+        execution = dispatcher.reserve(agent, directory, text, queue=True, fresh_session=fresh_session)
         self._run_execution(dispatcher, execution)
         return {'execution': execution}
 
@@ -543,11 +711,11 @@ class Engine:
 # Explicit method allowlist. MCP schemas are generated from Python signatures.
 TOOLS = {}
 for names, roles in [
-    (('get_task', 'read_memory', 'read_messages', 'send_message', 'propose_memory_update', 'wait_events', 'review_evidence', 'read_submission'), ('planner', 'worker', 'reviewer', 'operator')),
-    (('create_task', 'ready_task', 'assign_task', 'accept_task', 'prepare_integration', 'submit_integration', 'integrate', 'accept_memory', 'set_status', 'retry_task', 'request_agent', 'route_messages'), ('planner', 'operator')),
+    (('get_task', 'task_status', 'read_memory', 'read_messages', 'send_message', 'propose_memory_update', 'wait_events', 'review_evidence', 'read_submission'), ('planner', 'worker', 'reviewer', 'operator')),
+    (('create_task', 'ready_task', 'assign_task', 'accept_task', 'prepare_integration', 'submit_integration', 'check_integration', 'integrate', 'accept_memory', 'set_status', 'retry_task', 'request_agent', 'route_messages'), ('planner', 'operator')),
     (('start_task',), ('worker',)),
     (('submit_work',), ('planner', 'worker')),
     (('submit_review',), ('reviewer',)),
-    (('launch_agent', 'resume_execution', 'interrupt_execution', 'wait_execution', 'reconcile_execution', 'deliver_message'), ('operator',))]:
+    (('pause_workflow', 'resume_workflow', 'launch_agent', 'resume_execution', 'interrupt_execution', 'wait_execution', 'reconcile_execution', 'deliver_message'), ('operator',))]:
     for name in names:
         TOOLS[name] = {'roles': roles}

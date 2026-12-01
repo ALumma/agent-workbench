@@ -46,7 +46,7 @@ python3 -m coordinator.cli status STATE
 python3 -m coordinator.cli wait STATE EXECUTION_ID
 ```
 
-The planner uses coordinator tools to submit its plan, request reviewer turns, accept approved revisions, assign bounded worker tasks and advance them independently. Every mutation uses the current returned task version. Coordinator events wake waiting agents; request capacity defaults to one across all roles. Native idle waits never accept tasks. Planners can run baseline and integration checks directly. Supply their actual evidence through `submit_integration` before independent candidate review.
+The planner uses coordinator tools to submit its plan, request reviewer turns, accept approved revisions, assign bounded worker tasks and advance them independently. Every mutation uses the current returned task version. Coordinator events wake waiting agents; request capacity defaults to two across all roles. Native idle waits never accept tasks. Planners can run baseline and integration checks directly. Supply their actual evidence through `submit_integration` before candidate approval. Configured low-risk exact patches may use `check_integration`; other candidates require independent review.
 
 Read [operating instructions](docs/operations.md), [architecture/role contracts](docs/architecture.md), [review rubric](docs/review-rubric.md), and [compatibility findings](docs/compatibility.md). Copy `templates/AGENTS.md` into each target repository and replace placeholders. Add project-specific OpenCode overrides only deliberately; the reusable runtime config remains outside Git.
 
@@ -63,7 +63,7 @@ Runtime state and worktrees are private local artifacts. No GitHub repository is
 
 
 The startup team has one planner, three workers (worker1–worker3), and three reviewers
-(reviewer, reviewer2, reviewer3), with seven concurrent model requests. Existing
+(reviewer, reviewer2, reviewer3), with two concurrent model requests by default. Existing
 projects gain missing agents on startup. Requests addressed to reviewer select an
 available reviewer. Each reviewer has a separate scratch directory.
 

@@ -1,0 +1,29 @@
+{
+  "model": "DeepSeek-V4.1-Flash-1017",
+  "reasoning": "none",
+  "max_tokens": 512,
+  "contexts": [
+    2048,
+    32768
+  ],
+  "concurrency": [
+    1,
+    2,
+    3,
+    4,
+    7
+  ],
+  "repeats": 3,
+  "cache_modes": [
+    "shared"
+  ],
+  "created_at": 1796102979.90306,
+  "notes": [
+    "Direct OpenAI-compatible streaming HTTP; no agent tools.",
+    "completion_tokens includes reasoning according to server usage; reasoning count retained separately.",
+    "Stream-rate estimate uses chunk arrival times; batching/buffering affect it.",
+    "Context targets are approximate; use measured prompt_tokens.",
+    "Unique-prefix mode is not a guarantee that server caches are empty.",
+    "No server configuration changes or cache flushes performed."
+  ]
+}

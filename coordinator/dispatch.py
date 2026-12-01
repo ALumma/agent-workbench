@@ -8,8 +8,9 @@ class Dispatcher:
     def __init__(self, engine, adapter):
         self.engine, self.store, self.adapter = engine, engine.store, adapter
 
-    def reserve(self, agent, directory, text, editing=False, queue=False, task_id=None, parent=None, handoff=None):
+    def reserve(self, agent, directory, text, editing=False, queue=False, task_id=None, parent=None, handoff=None, fresh_session=False):
         with self.store.tx() as db:
+            require(not self.engine.workflow_paused(db), 'Workflow is paused; operator resume is required')
             if handoff:
                 pending = db.execute('SELECT delivered FROM handoffs WHERE execution=?', (handoff,)).fetchone()
                 if pending and pending['delivered']:
@@ -28,7 +29,8 @@ class Dispatcher:
                                 for row in reviews), 'Task already has an active review')
             previous = db.execute('SELECT payload FROM executions WHERE agent=? ORDER BY created DESC LIMIT 1', (agent,)).fetchone()
             prior = json.loads(previous['payload']) if previous else {}
-            reuse = bool(a['session']) and prior.get('directory') == str(directory) and prior.get('tool_policy') == 2
+            reuse = (not fresh_session and a['role'] != 'reviewer' and bool(a['session'])
+                     and prior.get('directory') == str(directory) and prior.get('tool_policy') == 2)
             session = a['session'] if reuse else uid('ses')
             eid = uid('msg_')
             payload = {'tool_policy': 2, 'directory': str(directory), 'text': text, 'role': a['role'], 'editing': editing, 'new_session': not reuse, 'task_id': task_id, 'parent': parent}
@@ -41,6 +43,7 @@ class Dispatcher:
 
     def send(self, execution):
         with self.store.tx() as db:
+            require(not self.engine.workflow_paused(db), 'Workflow is paused; operator resume is required')
             r = db.execute('SELECT * FROM executions WHERE id=?', (execution,)).fetchone()
             require(r and r['state'] in ('queued', 'reserved'), 'Execution is not a fresh reservation')
             if r['state'] == 'queued':

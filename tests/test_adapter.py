@@ -249,3 +249,45 @@ class QueueRecovery(WorkflowFixture):
 
 
 if __name__ == '__main__': unittest.main()
+
+class TerminalSubmission(WorkflowFixture):
+    def test_worker_submission_requests_native_turn_end_after_commit(self):
+        import threading
+        import time
+        self.plan()
+        self.assigned()
+        self.op(W, 'start_task', 'code')
+        task = self.e.get_task(P, 'code')
+        branch = task['worktree']
+        Path(branch, 'change.txt').write_text('implementation\n')
+        git(branch, 'add', 'change.txt')
+        git(branch, 'commit', '-qm', 'implement')
+        revision = git(branch, 'rev-parse', 'HEAD')
+        completed = threading.Event()
+        observed = []
+        class Adapter:
+            def api(adapter, method, path):
+                with self.store.connect() as db:
+                    state = db.execute("SELECT state FROM tasks WHERE id='code'").fetchone()[0]
+                observed.append((method, path, state))
+                completed.set()
+        self.e.adapter = Adapter()
+        with self.store.tx() as db:
+            db.execute('INSERT INTO executions VALUES(?,?,?,?,?,?)',
+                       ('run', 'worker1', 'native-session', 'sent',
+                        json.dumps({'task_id':'code','role':'worker'}), time.time()))
+        result = self.e.submit_work(W, 'code', task['version'], revision=revision,
+                                    files=['change.txt'], tests=['passed'],
+                                    rationale='Complete tested change', risks=[])
+        self.assertTrue(completed.wait(2))
+        self.assertEqual(observed, [('POST','/api/session/native-session/interrupt','awaiting_review')])
+        self.assertEqual(result['state'], 'awaiting_review')
+        cursor = 0
+        for _ in range(10):
+            events = self.store.events(cursor, timeout=.2)
+            if events:
+                cursor = events[-1]['seq']
+            if any(event['kind'] == 'execution.turn_close_requested' for event in events):
+                break
+        else:
+            self.fail('Native turn-close acknowledgement was not recorded')

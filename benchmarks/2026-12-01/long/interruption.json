@@ -1,0 +1,5 @@
+{
+  "time": 1796104157.3767383,
+  "reason": "Stop expensive interleaved giant-context warmups; retain completed exploratory cases. Main short/medium repeated matrix is complete.",
+  "complete_matrix": false
+}

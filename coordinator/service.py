@@ -27,7 +27,7 @@ def catalog(role):
     result = []
     types = {'expected_version': 'integer', 'cursor': 'integer', 'submission_version': 'integer', 'after': 'integer', 'timeout': 'number',
              'spec': 'object', 'document': 'object', 'dependencies': 'array', 'files': 'array',
-             'findings': 'array', 'risks': 'array', 'tests': 'array', 'editing': 'boolean', 'reconcile': 'boolean'}
+             'findings': 'array', 'risks': 'array', 'tests': 'array', 'editing': 'boolean', 'fresh_session': 'boolean', 'reconcile': 'boolean'}
     from .engine import Engine
     for name, definition in TOOLS.items():
         if role not in definition['roles']:

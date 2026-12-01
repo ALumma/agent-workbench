@@ -19,9 +19,9 @@ A block is a coherent deliverable: a plan, implementation commit, or integration
 planned -> ready -> assigned -> working -> awaiting_review -> approved -> accepted
                                       ^          |
                                       | changes_requested
-accepted -> integrated (implementation only, after separately reviewed integration candidate)
+accepted -> integrated (implementation only, after approved integration candidate)
 
-blocked, failed and cancelled release worker ownership; retry is explicit and bounded. Recovery does not infer completion. State changes use BEGIN IMMEDIATE plus expected version checks; all mutations append auditable events. Dependency cycles and unknown dependencies are rejected at creation. Dependencies must be accepted or integrated. Every implementation depends on the accepted current plan. A worker owns at most one active task. Default worker limit two; default in-flight model request limit one, counting planner and reviewer too. Increase only after measuring Studio.
+blocked, failed and cancelled release worker ownership; retry is explicit and bounded. Recovery does not infer completion. State changes use BEGIN IMMEDIATE plus expected version checks; all mutations append auditable events. Dependency cycles and unknown dependencies are rejected at creation. Dependencies must be accepted or integrated. Every implementation depends on the accepted current plan. A worker owns at most one active task. Default worker limit three; default in-flight model request limit two, counting planner and reviewer too. Increase only after measuring Studio.
 
 ## Interfaces and storage
 
@@ -31,7 +31,7 @@ Task submission fields: task_id, expected_version, revision, files, tests, ratio
 
 Events wake waiting clients through a condition variable; durable event cursors survive reconnects. OpenCode SSE is volatile: reconnect reconciles session/inbox state. Exact network-once semantics are not assumed. Dispatch session IDs are preallocated durably; ambiguous prompts remain uncertain until found in inbox/history, never blindly dispatched twice.
 
-Git operations are coordinator-owned: clean base, isolated worktree/branch, verify commit belongs to task branch and actual changed paths match submission, reject uncommitted changes. Integration uses a separate candidate branch based on the recorded target HEAD, reviewed as a separate task. Final integration only fast-forwards the same unchanged target to the approved candidate. No automatic merge conflict resolution or force push.
+Git operations are coordinator-owned: clean base, isolated worktree/branch, verify commit belongs to task branch and actual changed paths match submission, reject uncommitted changes. Integration uses a separate candidate branch based on the recorded target HEAD, approved as a separate task. Operator-configured low-risk exact patches may pass combined checks through check_integration; material integration risk retains independent model review. Final integration only fast-forwards the same unchanged target to the approved candidate. No automatic merge conflict resolution or force push.
 
 ## Stages and acceptance
 

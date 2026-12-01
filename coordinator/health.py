@@ -30,8 +30,11 @@ def report(state):
         db.execute('BEGIN')
         active = db.execute("""SELECT agent,state,created,id FROM executions
             WHERE state IN ('sent','uncertain','queued','reserved') ORDER BY created""").fetchall()
+        paused = db.execute("SELECT value FROM meta WHERE key='workflow_paused'").fetchone()
         plan = db.execute("SELECT value FROM meta WHERE key='current_plan'").fetchone()
         tasks = db.execute("SELECT id,kind,state FROM tasks ORDER BY rowid").fetchall()
+    if paused and json.loads(paused[0]):
+        return 'PAUSED — operator resume is required; workflow state is preserved.'
     relevant = [(i, s) for i, k, s in tasks if k != 'plan' or not plan or i == json.loads(plan[0])]
     todo = [(i, s) for i, s in relevant if s not in ('integrated','accepted','cancelled')]
     if active:
