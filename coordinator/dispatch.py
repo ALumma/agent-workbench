@@ -8,7 +8,21 @@ class Dispatcher:
     def __init__(self, engine, adapter):
         self.engine, self.store, self.adapter = engine, engine.store, adapter
 
-    def reserve(self, agent, directory, text, editing=False, queue=False, task_id=None, parent=None, handoff=None, fresh_session=False):
+    def reserve(self, agent, directory, text, editing=False, queue=False, task_id=None, parent=None, handoff=None, fresh_session=False, operator_scope=None, operator_note=None):
+        # Inspect native input usage before reusing a planner conversation.
+        with self.store.connect() as db:
+            identity=db.execute('SELECT role,session FROM agents WHERE id=?',(agent,)).fetchone()
+            last=db.execute('SELECT input_tokens FROM native_steps WHERE agent=? ORDER BY created DESC LIMIT 1',(agent,)).fetchone()
+        if identity and identity['role']=='planner' and identity['session'] and not last and callable(getattr(self.adapter,'messages',None)):
+            try:
+                page=self.adapter.messages(identity['session'])
+                tokens=next((m['tokens'] for m in page.get('data',[]) if isinstance(m.get('tokens'),dict)),None)
+                last=[tokens.get('input',0)+(tokens.get('cache') or {}).get('read',0)+(tokens.get('cache') or {}).get('write',0)] if tokens else None
+            except Exception:
+                last=[self.engine.planner_context_budget]  # Unverifiable old context is not reused.
+        if identity and identity['role']=='planner' and not fresh_session and last and last[0]>=self.engine.planner_context_budget:
+            from .context import input_package
+            text=input_package(self.engine,agent,scope_override=operator_scope)+(('\nCurrent trigger/instruction:\n'+text) if operator_scope is None else '');fresh_session=True
         with self.store.tx() as db:
             require(not self.engine.workflow_paused(db), 'Workflow is paused; operator resume is required')
             if handoff:
@@ -33,7 +47,17 @@ class Dispatcher:
                      and prior.get('directory') == str(directory) and prior.get('tool_policy') == 2)
             session = a['session'] if reuse else uid('ses')
             eid = uid('msg_')
-            payload = {'tool_policy': 2, 'directory': str(directory), 'text': text, 'role': a['role'], 'editing': editing, 'new_session': not reuse, 'task_id': task_id, 'parent': parent}
+            if operator_scope is not None:
+                require(len(operator_scope.encode())<=16000,'Operator scope exceeds 16000 bytes; reference a project specification file')
+                db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',('planner_scope:'+agent,json.dumps(operator_scope)))
+            if operator_note is not None:
+                import hashlib
+                body=operator_note.split('\n\n',1)[-1]
+                scope=db.execute('SELECT value FROM meta WHERE key=?',('planner_scope:'+agent,)).fetchone()
+                fingerprint=hashlib.sha256((json.loads(scope[0]) if scope else '').encode()).hexdigest()
+                db.execute('INSERT INTO operator_notes VALUES(?,?,?,?,?)',(eid,agent,body,fingerprint,time.time()))
+                db.execute('INSERT OR IGNORE INTO chat_history VALUES(?,?,?,?,?)',(eid,agent,'user',body,time.time()))
+            payload = {'operator_note':operator_note, 'tool_policy': 2, 'directory': str(directory), 'text': text, 'role': a['role'], 'editing': editing, 'new_session': not reuse, 'task_id': task_id, 'parent': parent}
             db.execute('INSERT INTO executions VALUES(?,?,?,?,?,?)', (eid, agent, session, 'queued' if queue else 'reserved', json.dumps(payload), time.time()))
             if handoff:
                 db.execute('UPDATE handoffs SET delivered=1 WHERE execution=?', (handoff,))
@@ -49,7 +73,12 @@ class Dispatcher:
             if r['state'] == 'queued':
                 active = db.execute("SELECT count(*) FROM executions WHERE state IN ('reserved','sent','uncertain')").fetchone()[0]
                 require(active < self.engine.max_requests, 'Total model request concurrency limit')
+            role = json.loads(r['payload'])['role']
+            if role == 'worker':
+                editing = db.execute("SELECT count(*) FROM executions e JOIN agents a ON a.id=e.agent WHERE a.role='worker' AND e.state IN ('reserved','sent','uncertain') AND e.id!=?", (execution,)).fetchone()[0]
+                require(editing < self.engine.max_workers, 'Worker concurrency limit')
             # Claim before network call. Any crash is uncertain, never re-dispatched.
+            db.execute('INSERT INTO execution_timing VALUES(?,?,NULL,?) ON CONFLICT(execution) DO UPDATE SET admitted=excluded.admitted,source=excluded.source',(execution,time.time(),'admission'))
             db.execute("UPDATE executions SET state='uncertain' WHERE id=?", (execution,))
         p = json.loads(r['payload'])
         if p['new_session']:
@@ -77,6 +106,7 @@ class Dispatcher:
         result = self.adapter.wait(r['session'], timeout)
         with self.store.tx() as db:
             db.execute("UPDATE executions SET state='idle' WHERE id=? AND state='sent'", (execution,))
+            db.execute('UPDATE execution_timing SET finished=? WHERE execution=?',(time.time(),execution))
             self.store.event(db, 'execution.idle', r['agent'], execution=execution)
         # Idle releases request capacity only. It never changes task state.
         return result

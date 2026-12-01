@@ -4,6 +4,7 @@ import argparse
 import io
 import json
 import subprocess
+import shutil
 import sys
 import tarfile
 from pathlib import Path
@@ -15,15 +16,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def guest(args, **kwargs):
-    info = subprocess.run(['orb', 'info', MACHINE, '--format', 'json'],
-                          check=True, capture_output=True, text=True)
+    binary=shutil.which('orb') or str(Path.home()/'.orbstack/bin/orb')
+    info = subprocess.run([binary, 'info', MACHINE, '--format', 'json'],
+                          check=True, capture_output=True, text=True, timeout=10)
     record = json.loads(info.stdout)['record']
     config = record['config']
     if not config.get('isolated') or config.get('forward_ssh_agent'):
         raise RuntimeError('Workbench machine must be isolated with SSH-agent forwarding disabled')
     if config.get('default_username') != 'workbench':
         raise RuntimeError('Workbench machine must use the workbench Linux account')
-    return subprocess.run(['orb', '-m', MACHINE, '-w', GUEST_HOME, *args],
+    return subprocess.run([binary, '-m', MACHINE, '-w', GUEST_HOME, *args],
                           check=True, **kwargs)
 
 

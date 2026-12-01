@@ -12,6 +12,10 @@ from contextlib import closing
 
 
 def collect(state):
+    import sys
+    sys.path.insert(0,'/home/workbench/agent-workbench')
+    from coordinator.projection import control_snapshot
+    from coordinator.telemetry import project
     state = Path(state).expanduser().resolve()
     with closing(sqlite3.connect((state / 'state.db').as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
         db.row_factory = sqlite3.Row
@@ -22,6 +26,8 @@ def collect(state):
         executions = [dict(r) for r in db.execute('SELECT id,agent,session,state,created,payload FROM executions ORDER BY created DESC LIMIT 100')]
         reviews = [dict(r) for r in db.execute('SELECT task,version,revision,author,verdict,findings,created FROM reviews ORDER BY created DESC LIMIT 30')]
         events = [dict(r) for r in db.execute('SELECT seq,kind,author,body,created FROM events ORDER BY seq DESC LIMIT 60')]
+        controls=control_snapshot(db)
+        for execution in executions:execution['timing']=project(db,execution)
         messages = [dict(r) for r in db.execute('SELECT sender,recipient,status,count(*) AS count FROM messages GROUP BY sender,recipient,status')]
     # Event bodies are deliberately projected onto known workflow fields.
     for event in events:
@@ -88,7 +94,7 @@ def collect(state):
             execution['task_id'] = None
     return {'captured_at': time.time(), 'coordinator_online': responsive, 'agents': agents,
             'tasks': tasks, 'dependencies': dependencies, 'executions': executions,
-            'reviews': reviews, 'events': events, 'messages': messages, 'activity': activity}
+            'reviews': reviews, 'events': events, 'messages': messages, 'activity': activity, **controls}
 
 
 if __name__ == '__main__':

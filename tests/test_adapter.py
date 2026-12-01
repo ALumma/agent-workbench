@@ -156,12 +156,36 @@ class QueueRecovery(WorkflowFixture):
         self.assertEqual(self.task('code')['failures'], 1)
         self.assertEqual(len(fake.prompts), 2)
 
+    def test_worker_capacity_does_not_block_reviewer_queue(self):
+        fake = FakeOpenCode(); self.e.adapter = fake; self.e.max_workers = 1; self.e.max_requests = 2
+        d = Dispatcher(self.e, fake)
+        first = d.reserve('worker1', self.repo, 'first worker', True)
+        d.send(first)
+        second = d.reserve('worker2', self.repo, 'second worker', True, queue=True)
+        reviewer = d.reserve('reviewer', self.repo, 'independent review', queue=True)
+        with self.assertRaisesRegex(GateError, 'Worker concurrency'):
+            d.send(second)
+        self.e._run_execution(d, second)
+        self.e._run_execution(d, reviewer)
+        def state(eid):
+            with self.store.connect() as db:
+                return db.execute('SELECT state FROM executions WHERE id=?', (eid,)).fetchone()[0]
+        with self.store.condition:
+            self.assertTrue(self.store.condition.wait_for(lambda: state(reviewer)=='idle', timeout=2))
+        self.assertEqual(state(second), 'queued')
+        d.wait(first)
+        with self.store.condition:
+            self.assertTrue(self.store.condition.wait_for(lambda: second not in self.e._running and reviewer not in self.e._running, timeout=2))
+        self.assertEqual(state(second), 'idle')
+
     def test_operator_can_cancel_queued_turn_before_dispatch(self):
         fake = FakeOpenCode(); self.e.adapter = fake; d = Dispatcher(self.e, fake)
         eid = d.reserve('worker1', self.repo, 'work', True, queue=True)
         result = self.e.call({'id':'operator','role':'operator'}, 'interrupt_execution', {'execution': eid, 'reason': 'cancel queued turn'})
         self.assertEqual(result['state'], 'interrupted')
         self.e._run_execution(d, eid)
+        with self.store.condition:
+            self.assertTrue(self.store.condition.wait_for(lambda: eid not in self.e._running, timeout=2))
         self.assertEqual(fake.prompts, [])
 
     def test_resubmission_keeps_immutable_artifact_history(self):

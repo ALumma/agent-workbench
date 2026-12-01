@@ -62,9 +62,44 @@ class Store:
               state TEXT,payload TEXT,created REAL);
             CREATE TABLE IF NOT EXISTS handoffs(
               execution TEXT PRIMARY KEY,planner TEXT,task TEXT,delivered INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS operator_notes(id TEXT PRIMARY KEY,agent TEXT,body TEXT,scope_hash TEXT,created REAL);
+            CREATE TABLE IF NOT EXISTS chat_history(id TEXT PRIMARY KEY,agent TEXT,role TEXT,body TEXT,created REAL);
+            CREATE TABLE IF NOT EXISTS planner_reads(agent TEXT,kind TEXT,reference TEXT,version INTEGER,cursor INTEGER,created REAL,PRIMARY KEY(agent,kind,reference,version));
+            CREATE TABLE IF NOT EXISTS tool_results(id TEXT PRIMARY KEY,author TEXT,body TEXT,created REAL);
+            CREATE TABLE IF NOT EXISTS operator_requests(id TEXT PRIMARY KEY,message TEXT UNIQUE,
+              task TEXT,title TEXT,body TEXT,state TEXT,version INTEGER,note TEXT,author TEXT,created REAL);
+            CREATE TABLE IF NOT EXISTS milestones(id TEXT PRIMARY KEY,title TEXT,state TEXT,version INTEGER,evidence TEXT,created REAL);
+            CREATE TABLE IF NOT EXISTS milestone_tasks(milestone TEXT,task TEXT,PRIMARY KEY(milestone,task));
+            CREATE TABLE IF NOT EXISTS task_dispositions(task TEXT PRIMARY KEY,disposition TEXT,replacement TEXT,reason TEXT,created REAL);
+            CREATE TABLE IF NOT EXISTS execution_timing(execution TEXT PRIMARY KEY,admitted REAL,finished REAL,source TEXT);
+            CREATE TABLE IF NOT EXISTS pause_intervals(id TEXT PRIMARY KEY,started REAL,ended REAL,mode TEXT);
+            CREATE TABLE IF NOT EXISTS native_steps(session TEXT,message TEXT,execution TEXT,agent TEXT,created REAL,
+              input_tokens INTEGER,output_tokens INTEGER,reasoning_tokens INTEGER,cached_tokens INTEGER,
+              model_seconds REAL,tool_seconds REAL,PRIMARY KEY(session,message));
+            CREATE TABLE IF NOT EXISTS planner_briefs(agent TEXT PRIMARY KEY,body TEXT,bindings TEXT,created REAL);
+            CREATE TABLE IF NOT EXISTS native_templates(host TEXT,template TEXT,policy_hash TEXT,spec TEXT,heartbeat REAL,PRIMARY KEY(host,template));
+            CREATE TABLE IF NOT EXISTS host_jobs(id TEXT PRIMARY KEY,request_key TEXT UNIQUE,template TEXT,host TEXT,policy_hash TEXT,
+              parameters TEXT,task TEXT,state TEXT,lease TEXT,result TEXT,created REAL,updated REAL,parent TEXT);
             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,
               kind TEXT,author TEXT,body TEXT,created REAL);
             ''')
+            db.execute("""INSERT OR IGNORE INTO operator_requests
+                SELECT m.id,m.id,m.task,substr(m.body,1,120),m.body,'pending',0,'',m.sender,m.created
+                FROM messages m JOIN agents a ON a.id=m.recipient WHERE a.role='operator'""")
+            db.execute("""INSERT OR IGNORE INTO execution_timing
+                SELECT e.id,(SELECT min(created) FROM events WHERE kind='execution.sent' AND json_extract(body,'$.execution')=e.id),
+                (SELECT max(created) FROM events WHERE kind IN ('execution.idle','execution.interrupted') AND json_extract(body,'$.execution')=e.id),
+                'historical sent event' FROM executions e WHERE NOT EXISTS(SELECT 1 FROM execution_timing t WHERE t.execution=e.id)""")
+            if not db.execute("SELECT 1 FROM meta WHERE key='timing_migrated_v1'").fetchone():
+                opened=None
+                for event in db.execute("SELECT seq,kind,created FROM events WHERE kind IN ('workflow.paused','workflow.draining','workflow.resumed') ORDER BY seq").fetchall():
+                    if event['kind']=='workflow.resumed':
+                        if opened:
+                            db.execute('UPDATE pause_intervals SET ended=? WHERE id=?',(event['created'],opened));opened=None
+                    elif opened is None:
+                        opened='historical:'+str(event['seq'])
+                        db.execute('INSERT OR IGNORE INTO pause_intervals VALUES(?,?,NULL,?)',(opened,event['created'],event['kind'].split('.')[-1]))
+                db.execute("INSERT OR IGNORE INTO meta VALUES('timing_migrated_v1','true')")
         self.path.chmod(0o600)
 
     def archive_run(self):
@@ -74,15 +109,16 @@ class Store:
         archives.mkdir(exist_ok=True, mode=0o700)
         archive = archives / (uid('run-') + '.db')
         with self.tx() as db:
+            require(not db.execute("SELECT 1 FROM host_jobs WHERE state IN ('claimed','running','uncertain') LIMIT 1").fetchone(), 'Reconcile native jobs before archiving this run')
             with self.connect() as source, closing(sqlite3.connect(archive)) as target:
                 archive.chmod(0o600)
                 source.backup(target)
                 require(target.execute('PRAGMA integrity_check').fetchone()[0] == 'ok',
                         'Archive integrity check failed')
-            for table in ('deps', 'reviews', 'submissions', 'memory', 'messages',
+            for table in ('operator_notes','chat_history','planner_reads','tool_results','operator_requests','milestone_tasks','milestones','task_dispositions','execution_timing','pause_intervals','native_steps','planner_briefs','host_jobs','handoffs','deps', 'reviews', 'submissions', 'memory', 'messages',
                           'executions', 'events', 'tasks'):
                 db.execute(f'DELETE FROM {table}')
-            db.execute("DELETE FROM meta WHERE key='current_plan'")
+            db.execute("DELETE FROM meta WHERE key='current_plan' OR key LIKE 'planner_scope:%'")
             db.execute('UPDATE agents SET session=NULL')
         return archive
 
@@ -125,7 +161,7 @@ class Store:
     def issue(self, agent, role):
         import re
         require(bool(re.fullmatch(r'[A-Za-z0-9_-]{1,48}', agent)), 'Invalid agent ID')
-        require(role in ('planner', 'worker', 'reviewer', 'operator'), 'Unknown role')
+        require(role in ('planner', 'worker', 'reviewer', 'operator', 'host'), 'Unknown role')
         token = uid() + uid()
         with self.tx() as db:
             old = db.execute('SELECT role FROM agents WHERE id=?', (agent,)).fetchone()

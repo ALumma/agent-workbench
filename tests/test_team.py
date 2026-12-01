@@ -117,3 +117,21 @@ class Team(unittest.TestCase):
             dispatcher.reserve('planner', '/tmp', 'Start')
         restored.resume_workflow(operator)
         self.assertIsNotNone(dispatcher.reserve('planner', '/tmp', 'Explicitly resumed'))
+
+    def test_maintenance_drain_preserves_existing_native_turns(self):
+        from unittest.mock import Mock
+        operator = {'id': 'operator', 'role': 'operator'}
+        self.store.issue('planner', 'planner')
+        self.engine.adapter = Mock()
+        with self.store.tx() as db:
+            db.execute('INSERT INTO executions VALUES(?,?,?,?,?,?)', ('running','planner','native-session','sent','{}',1))
+        result = self.engine.call(operator, 'drain_workflow', {'reason': 'Maintenance after active turns'})
+        self.assertEqual(result['draining'][0]['id'], 'running')
+        self.engine.adapter.api.assert_not_called()
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT state FROM executions WHERE id='running'").fetchone()[0], 'sent')
+        with self.assertRaisesRegex(GateError, 'paused'):
+            self.dispatcher.reserve('planner', '/tmp', 'new request')
+        self.engine.resume_workflow(operator)
+        with self.store.connect() as db:
+            self.assertFalse(self.engine.workflow_paused(db))

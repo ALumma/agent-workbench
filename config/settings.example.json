@@ -1,5 +1,6 @@
 {
   "max_workers": 3,
   "max_requests": 2,
-  "worktrees": "/Users/Hoom/Developer/agent-worktrees/PROJECT_ID"
+  "worktrees": "/Users/Hoom/Developer/agent-worktrees/PROJECT_ID",
+  "planner_context_budget": 32768
 }
