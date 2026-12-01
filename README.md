@@ -88,3 +88,19 @@ The server listens on loopback. Its planner chat sends operator instructions thr
 
 Use `--port 8766` for another local port. For a local runtime instead of a VM,
 run `python3 -m coordinator.dashboard /absolute/path/to/project-state`.
+
+Click an agent card in the dashboard to browse its read-only prompt and response
+history. Select a session and load older messages as needed. Session token totals
+and per-response usage distinguish input, cached input, output and thinking.
+Per-turn totals combine all loaded response steps following each prompt, including
+tool calls. Partial turns and pending usage are labeled. Expand a response step
+to see its tool arguments, status and duration. Model timing includes thinking and generation; separate thinking duration is
+unavailable in this runtime. Missing usage or timestamps stay unavailable.
+Historical sessions may be unavailable after their native server is replaced.
+
+The dashboard also includes an operator inbox, explicit product milestones and
+native Mac jobs. The planner's default 32K-token context budget triggers safe
+reconstruction from durable state. See [operator controls, context and native
+setup](docs/operations.md#operator-requests-and-milestones) for configuration and
+start/stop instructions. Native jobs use a pull-only allowlist and the target
+project's host runner; the VM receives no arbitrary host shell.

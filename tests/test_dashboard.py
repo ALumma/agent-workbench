@@ -53,6 +53,11 @@ class Dashboard(unittest.TestCase):
                 with urllib.request.urlopen(base + '/api/snapshot') as response:
                     self.assertEqual(json.load(response)['snapshot'], {'tasks': []})
                     self.assertIn("default-src 'self'", response.headers['Content-Security-Policy'])
+                from unittest.mock import Mock
+                snapshot.history = Mock(return_value={'agent': 'worker1', 'messages': []})
+                with urllib.request.urlopen(base + '/api/history?agent=worker1&cursor=older%26page') as response:
+                    self.assertEqual(json.load(response)['agent'], 'worker1')
+                snapshot.history.assert_called_once_with({'agent': 'worker1', 'cursor': 'older&page'})
                 with urllib.request.urlopen(base + '/') as response:
                     self.assertIn(b'Agent activity', response.read())
                 request = urllib.request.Request(base, headers={'Host': 'unexpected.example'})
@@ -85,6 +90,17 @@ class Dashboard(unittest.TestCase):
                 with urllib.request.urlopen(request) as response:
                     self.assertEqual(json.load(response)['result']['execution'], 'request')
                 snapshot.chat.assert_called_once_with('send', {'request_id': 'id', 'text': 'Run tests'})
+                snapshot.operator = Mock(return_value={'state':'resolved'})
+                request = urllib.request.Request(base + '/api/operator', data=body,
+                    headers={'Content-Type':'application/json'}, method='POST')
+                with self.assertRaises(urllib.error.HTTPError): urllib.request.urlopen(request)
+                snapshot.operator.assert_not_called()
+                request = urllib.request.Request(base + '/api/operator', data=body,
+                    headers={'Content-Type':'application/json','Origin':base,'X-Workbench-CSRF':server.csrf}, method='POST')
+                with urllib.request.urlopen(request) as response:
+                    self.assertEqual(json.load(response)['result']['state'],'resolved')
+                snapshot.operator.assert_called_once()
+
             finally:
                 server.shutdown()
                 thread.join()
@@ -131,6 +147,15 @@ class PlannerChat(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outstanding request'):
             send(self.engine, self.state, str(uuid.uuid4()), 'Run tests')
 
+    def test_rotated_chat_retry_uses_original_operator_note(self):
+        import uuid
+        from coordinator.dashboard_chat import send,MARKER
+        key=str(uuid.uuid4());text='Validate the current milestone'
+        with self.store.tx() as db:
+            db.execute('INSERT INTO executions VALUES(?,?,?,?,?,?)',('rotated','planner','session','idle',json.dumps({'text':'Reconstructed context plus instruction','operator_note':MARKER+key+']\n\n'+text}),1))
+        result=send(self.engine,self.state,key,text)
+        self.assertTrue(result['reused']);self.assertEqual(result['execution'],'rotated')
+
     def test_conversation_excludes_reasoning_tool_output_and_initial_prompt(self):
         from types import SimpleNamespace
         from coordinator.dashboard_chat import conversation, MARKER
@@ -144,3 +169,7 @@ class PlannerChat(unittest.TestCase):
         result = conversation(self.engine)
         self.assertEqual([m['text'] for m in result['messages']], ['Run tests','Tests passed'])
         self.assertNotIn('PRIVATE', json.dumps(result))
+        self.engine.adapter = SimpleNamespace(api=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('native unavailable')))
+        cached = conversation(self.engine)
+        self.assertEqual([m['text'] for m in cached['messages']], ['Run tests','Tests passed'])
+        self.assertTrue(cached['native_unavailable'])

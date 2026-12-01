@@ -25,9 +25,9 @@ def socket_path(state):
 
 def catalog(role):
     result = []
-    types = {'expected_version': 'integer', 'cursor': 'integer', 'submission_version': 'integer', 'after': 'integer', 'timeout': 'number',
+    types = {'expected_version': 'integer', 'cursor': 'integer', 'limit': 'integer', 'submission_version': 'integer', 'after': 'integer', 'timeout': 'number',
              'spec': 'object', 'document': 'object', 'dependencies': 'array', 'files': 'array',
-             'findings': 'array', 'risks': 'array', 'tests': 'array', 'editing': 'boolean', 'fresh_session': 'boolean', 'reconcile': 'boolean'}
+             'task_ids': 'array', 'parameters': 'object', 'specification': 'object', 'result': 'object', 'templates': 'object', 'brief': 'object', 'include_resolved': 'boolean', 'findings': 'array', 'risks': 'array', 'tests': 'array', 'editing': 'boolean', 'fresh_session': 'boolean', 'resume': 'boolean', 'reconcile': 'boolean'}
     from .engine import Engine
     for name, definition in TOOLS.items():
         if role not in definition['roles']:
@@ -69,7 +69,7 @@ class Handler(socketserver.StreamRequestHandler):
             if request['method'] == 'catalog':
                 result = catalog(actor['role'])
             else:
-                result = self.server.engine.call(actor, request['method'], request.get('args', {}))
+                result = self.server.engine.call(actor, request['method'], request.get('args', {}), bounded=True)
             response = {'result': result}
         except (GateError, KeyError, TypeError, ValueError) as e:
             response = {'error': str(e)}

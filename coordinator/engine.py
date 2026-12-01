@@ -8,30 +8,55 @@ from .git import git
 PLAN_FIELDS = ('acceptance', 'dependencies', 'contracts', 'risks', 'investigations')
 
 
-class Engine:
+from .control import Control
+
+
+from .context import Context
+
+
+from .host_jobs import HostJobs
+
+
+class Engine(Control, Context, HostJobs):
     def __init__(self, store, worktrees=None, max_workers=2, max_requests=1):
         require(1 <= max_workers <= 3, 'Worker limit must be between one and three')
         require(max_requests >= 1, 'Limits must be positive')
         self.store, self.worktrees = store, worktrees
         self.max_workers, self.max_requests = max_workers, max_requests
         self._running = set()
+        self._closing = set()
+        self.planner_context_budget = 32768
         self.integration_checks = []
         self.mechanical_integration_paths = []
 
-    def call(self, actor, method, args):
+    def call(self, actor, method, args, bounded=False):
         require(method in TOOLS, 'Unknown tool')
         require(actor['role'] in TOOLS[method]['roles'], 'Role cannot call this tool')
-        return getattr(self, method)(actor, **args)
+        self._context_before_tool(actor)
+        result=getattr(self, method)(actor, **args)
+        self._remember_read(actor,method,args,result)
+        return self._bounded_result(actor,result) if bounded and actor['role']=='planner' else result
 
     @staticmethod
     def workflow_paused(db):
         row = db.execute("SELECT value FROM meta WHERE key='workflow_paused'").fetchone()
         return bool(row and json.loads(row[0]))
 
+    def drain_workflow(self, actor, reason):
+        """Pause new admissions while allowing existing native turns to finish."""
+        require(reason, 'Drain reason required')
+        with self.store.tx() as db:
+            db.execute("INSERT INTO meta VALUES('workflow_paused','true') ON CONFLICT(key) DO UPDATE SET value='true'")
+            db.execute("INSERT INTO pause_intervals SELECT ?,?,NULL,'draining' WHERE NOT EXISTS(SELECT 1 FROM pause_intervals WHERE ended IS NULL)", (uid('pause_'),time.time()))
+            active = [dict(row) for row in db.execute("SELECT id,agent,state FROM executions WHERE state IN ('reserved','sent','uncertain')")]
+            self.store.event(db, 'workflow.draining', actor['id'], reason=reason)
+        return {'paused': True, 'draining': active}
+
     def pause_workflow(self, actor, reason):
         require(reason, 'Pause reason required')
         with self.store.tx() as db:
             db.execute("INSERT INTO meta VALUES('workflow_paused','true') ON CONFLICT(key) DO UPDATE SET value='true'")
+            db.execute("INSERT INTO pause_intervals SELECT ?,?,NULL,'paused' WHERE NOT EXISTS(SELECT 1 FROM pause_intervals WHERE ended IS NULL)", (uid('pause_'),time.time()))
             active = db.execute("SELECT id FROM executions WHERE state IN ('reserved','sent','uncertain')").fetchall()
             self.store.event(db, 'workflow.paused', actor['id'], reason=reason)
         results = []
@@ -45,6 +70,7 @@ class Engine:
     def resume_workflow(self, actor):
         with self.store.tx() as db:
             db.execute("DELETE FROM meta WHERE key='workflow_paused'")
+            db.execute('UPDATE pause_intervals SET ended=? WHERE ended IS NULL',(time.time(),))
             self.store.event(db, 'workflow.resumed', actor['id'])
         return {'paused': False}
 
@@ -69,6 +95,8 @@ class Engine:
                 task = self.store.task(db, task_id)
                 result = {key: task[key] for key in fields}
                 result['current_plan'] = current_plan
+                disposition=db.execute('SELECT disposition,replacement,reason FROM task_dispositions WHERE task=?',(task_id,)).fetchone()
+                result['disposition']=dict(disposition) if disposition else {'disposition':'active'}
                 result['dependencies'] = [dict(row) for row in db.execute(
                     "SELECT t.id,t.state FROM deps d JOIN tasks t ON t.id=d.dependency WHERE d.task=?",
                     (task_id,))]
@@ -122,11 +150,21 @@ class Engine:
         return self.get_task(actor, task_id)
 
     def _dependencies(self, db, t):
+        require(not db.execute("SELECT 1 FROM task_dispositions WHERE task=? AND disposition!='active'",(t['id'],)).fetchone(),'Task is deferred or superseded; explicitly reactivate it first')
         for r in db.execute('SELECT dependency FROM deps WHERE task=?', (t['id'],)):
             require(self.store.task(db, r[0])['state'] in ('accepted', 'integrated'), 'Dependency not accepted: ' + r[0])
         if t['kind'] != 'plan':
             p = db.execute("SELECT value FROM meta WHERE key='current_plan'").fetchone()
+            require(not p or not db.execute("SELECT 1 FROM task_dispositions WHERE task=? AND disposition!='active'",(json.loads(p[0]),)).fetchone(),'Current plan is inactive')
             require(p and self.store.task(db, json.loads(p[0]))['state'] == 'accepted', 'Current plan requires review/acceptance')
+
+    def _check_worker_capacity(self, db, worker):
+        # Awaiting-review/approved work keeps ownership, but no editing slot.
+        owned = db.execute("SELECT owner,state FROM tasks WHERE kind IN ('implementation','investigation') AND state IN ('assigned','working','awaiting_review','changes_requested','approved')").fetchall()
+        require(all(row['owner'] != worker for row in owned), 'Worker already owns an unfinished block')
+        editing = {row['owner'] for row in owned if row['state'] in ('assigned','working','changes_requested')}
+        editing.update(row[0] for row in db.execute("SELECT DISTINCT e.agent FROM executions e JOIN agents a ON a.id=e.agent WHERE a.role='worker' AND e.state IN ('queued','reserved','sent','uncertain')"))
+        require(len(editing) < self.max_workers, 'Worker concurrency limit')
 
     def assign_task(self, actor, task_id, expected_version, worker):
         with self.store.tx() as db:
@@ -135,9 +173,7 @@ class Engine:
             self._dependencies(db, t)
             a = db.execute('SELECT role,active FROM agents WHERE id=?', (worker,)).fetchone()
             require(a and a['role'] == 'worker' and a['active'], 'Unknown worker')
-            active = list(db.execute("SELECT owner FROM tasks WHERE kind IN ('implementation','investigation') AND state IN ('assigned','working','awaiting_review','changes_requested','approved')"))
-            require(len(active) < self.max_workers, 'Worker concurrency limit')
-            require(all(r[0] != worker for r in active), 'Worker already owns an unfinished block')
+            self._check_worker_capacity(db, worker)
             require(self.worktrees is not None, 'Git worktrees unavailable')
             info = self.worktrees.create(t)
             self.store.change(db, t, state='assigned', owner=worker, **info)
@@ -214,21 +250,40 @@ class Engine:
         if not matches:
             return
         row = matches[0]
-        import threading
+        self._request_turn_close(actor, row, task_id)
 
+    def _request_turn_close(self, actor, row, task_id=None):
+        import threading
+        adapter = getattr(self, 'adapter', None)
+        if adapter is None:
+            return
+        with self.store.condition:
+            if row['id'] in self._closing:
+                return
+            self._closing.add(row['id'])
         def finish():
             try:
-                # Task state is committed before this request. The existing native
-                # idle waiter releases capacity and performs the durable handoff.
-                adapter.api('POST', '/api/session/' + row['session'] + '/interrupt')
-                with self.store.tx() as db:
-                    self.store.event(db, 'execution.turn_close_requested', actor['id'],
-                                     execution=row['id'], task=task_id)
+                # Persisted task state remains authoritative. Only the native idle
+                # waiter releases capacity and performs the durable handoff.
+                # Serialize with admission so a delayed closure cannot cancel
+                # the next planner turn reusing the same native session.
+                with self.store.condition:
+                    with self.store.connect() as db:
+                        current = db.execute('SELECT state FROM executions WHERE id=?', (row['id'],)).fetchone()
+                    if not current or current[0] != 'sent':
+                        self._closing.discard(row['id'])
+                        self.store.condition.notify_all()
+                        return
+                    adapter.api('POST', '/api/session/' + row['session'] + '/interrupt')
+                    with self.store.tx() as db:
+                        self.store.event(db, 'execution.turn_close_requested', actor['id'],
+                                         execution=row['id'], task=task_id)
             except Exception:
                 with self.store.tx() as db:
                     self.store.event(db, 'execution.turn_close_failed', actor['id'],
                                      execution=row['id'], task=task_id)
-
+                with self.store.condition:
+                    self._closing.discard(row['id'])
         threading.Thread(target=finish, daemon=True).start()
 
     def accept_task(self, actor, task_id, expected_version):
@@ -394,9 +449,7 @@ class Engine:
             t = self.store.task(db, task_id, expected_version)
             require(t['state'] == 'failed', 'Only failed tasks can retry')
             self._dependencies(db, t)
-            active = db.execute("SELECT owner FROM tasks WHERE kind IN ('implementation','investigation') AND state IN ('assigned','working','awaiting_review','changes_requested','approved')").fetchall()
-            require(len(active) < self.max_workers, 'Worker concurrency limit')
-            require(all(r[0] != t['owner'] for r in active), 'Worker already owns an unfinished block')
+            self._check_worker_capacity(db, t['owner'])
             self.store.change(db, t, state='assigned', revision=None, artifact=None)
             self.store.event(db, 'task.retry', actor['id'], task=task_id)
         return self.get_task(actor, task_id)
@@ -430,6 +483,11 @@ class Engine:
                 self.store.task(db, task_id)
             mid = uid('msg_')
             db.execute('INSERT INTO messages(id,sender,recipient,task,body,session,created) VALUES(?,?,?,?,?,?,?)', (mid, actor['id'], recipient, task_id, body, a['session'], time.time()))
+            role = db.execute('SELECT role FROM agents WHERE id=?', (recipient,)).fetchone()[0]
+            if role == 'operator':
+                db.execute('INSERT INTO operator_requests VALUES(?,?,?,?,?,?,?,?,?,?)',
+                           (mid,mid,task_id,body[:120],body,'pending',0,'',actor['id'],time.time()))
+                self.store.event(db, 'operator.requested', actor['id'], request=mid, task=task_id)
             self.store.event(db, 'message.queued', actor['id'], id=mid, recipient=recipient)
         return {'id': mid}
 
@@ -438,7 +496,16 @@ class Engine:
             return [dict(r) for r in db.execute('SELECT rowid AS sequence,* FROM messages WHERE recipient=? AND rowid>? ORDER BY rowid LIMIT 100', (actor['id'], after))]
 
     def wait_events(self, actor, after=0, timeout=50):
-        return self.store.events(after, timeout)
+        if actor['role'] == 'planner':
+            with self.store.connect() as db:
+                current = db.execute("SELECT id,session,created FROM executions WHERE agent=? AND state='sent' ORDER BY created DESC LIMIT 1", (actor['id'],)).fetchone()
+                children = db.execute("SELECT payload FROM executions WHERE state IN ('queued','reserved','sent','uncertain') OR (state='idle' AND created>=?)", (current['created'],)).fetchall() if current else []
+            if current and any(json.loads(row['payload']).get('parent') == actor['id'] for row in children):
+                # A wait means the planner finished scheduling. Yield rather than
+                # repeatedly invoking the model to poll child completion.
+                self._request_turn_close(actor, current)
+                return self.store.events(after, 0)
+        return self.store.events(after, min(max(timeout, 0), 50))
 
 
     def request_agent(self, actor, task_id, agent):
@@ -448,6 +515,7 @@ class Engine:
         from .dispatch import Dispatcher
         from .opencode import OpenCode
         t = self.get_task(actor, task_id)
+        with self.store.connect() as db:self._dependencies(db,t)
         if agent == 'reviewer':
             with self.store.connect() as db:
                 available = db.execute("""SELECT id FROM agents WHERE role='reviewer' AND active=1
@@ -477,7 +545,7 @@ class Engine:
         dispatcher = Dispatcher(self, getattr(self, 'adapter', None) or OpenCode())
         execution = dispatcher.reserve(agent, directory, prompt, editing=a['role'] == 'worker', queue=True, task_id=task_id, parent=actor['id'] if actor['role'] == 'planner' else None)
         self._run_execution(dispatcher, execution)
-        return {'execution': execution, 'instruction': 'Wait for durable execution/task events; idle does not mean approval.'}
+        return {'execution': execution, 'instruction': 'Queue other ready child work, then end your turn. The coordinator resumes you after child idle; do not poll wait_events. Idle does not mean approval.'}
 
     def _run_execution(self, dispatcher, execution):
         import threading
@@ -488,6 +556,21 @@ class Engine:
                 return
             self._running.add(execution)
         def run():
+            monitor_stop = threading.Event()
+            def monitor():
+                from .telemetry import collect
+                while not monitor_stop.is_set():
+                    try:
+                        with self.store.connect() as db:
+                            current=db.execute('SELECT * FROM executions WHERE id=?',(execution,)).fetchone()
+                        if current and current['state']=='sent':
+                            measured=collect(self,current)
+                            if measured and json.loads(current['payload'])['role']=='planner' and measured['safe_boundary'] and (measured['context_tokens'] or 0)>=self.planner_context_budget:
+                                self._schedule_rollover(current)
+                                return
+                    except Exception:
+                        pass  # Telemetry never releases leases or changes acceptance.
+                    monitor_stop.wait(5)
             try:
                 # Serialize queue admission with other service scheduling threads.
                 # Hold the condition through admission to avoid a missed wakeup.
@@ -496,7 +579,8 @@ class Engine:
                         with self.store.connect() as db:
                             row = db.execute('SELECT * FROM executions WHERE id=?', (execution,)).fetchone()
                             active = db.execute("SELECT count(*) FROM executions WHERE state IN ('reserved','sent','uncertain')").fetchone()[0]
-                            first = db.execute("SELECT id FROM executions WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
+                            workers = db.execute("SELECT count(*) FROM executions e JOIN agents a ON a.id=e.agent WHERE a.role='worker' AND e.state IN ('reserved','sent','uncertain')").fetchone()[0]
+                            first = db.execute("SELECT e.id FROM executions e JOIN agents a ON a.id=e.agent WHERE e.state='queued' AND (a.role!='worker' OR ?<?) ORDER BY e.created,e.id LIMIT 1", (workers, self.max_workers)).fetchone()
                         with self.store.connect() as db:
                             paused = self.workflow_paused(db)
                         if not paused and (row['state'] != 'queued' or (active < self.max_requests and first and first[0] == execution)):
@@ -504,6 +588,8 @@ class Engine:
                         self.store.condition.wait()
                     if row['state'] in ('queued', 'reserved'):
                         dispatcher.send(execution)
+                if callable(getattr(getattr(self,'adapter',None),'messages',None)):
+                    threading.Thread(target=monitor,daemon=True).start()
                 while True:
                     with self.store.connect() as db:
                         state = db.execute('SELECT state FROM executions WHERE id=?', (execution,)).fetchone()[0]
@@ -516,6 +602,11 @@ class Engine:
                         # Reattach the blocking native idle wait after its HTTP
                         # timeout. This neither resends input nor releases capacity.
                         continue
+                try:
+                    from .telemetry import collect
+                    collect(self,row)
+                except Exception:
+                    pass
                 payload = json.loads(row['payload'])
                 tid, parent = payload.get('task_id'), payload.get('parent')
                 if tid:
@@ -535,6 +626,7 @@ class Engine:
                 with self.store.tx() as db:
                     self.store.event(db, 'execution.needs_reconciliation', 'coordinator', execution=execution)
             finally:
+                monitor_stop.set()
                 with self.store.condition:
                     self._running.discard(execution)
                     self.store.condition.notify_all()
@@ -544,6 +636,13 @@ class Engine:
         with self.store.connect() as db:
             if self.workflow_paused(db):
                 return
+        if task_id:
+            with self.store.tx() as db:
+                excluded=db.execute("SELECT 1 FROM task_dispositions WHERE task=? AND disposition!='active'",(task_id,)).fetchone()
+                if excluded:
+                    db.execute('UPDATE handoffs SET delivered=1 WHERE execution=?',(execution,))
+                    self.store.event(db,'handoff.disposition_skipped','coordinator',task=task_id,execution=execution)
+                    return
         # A planner may still be ending the turn that queued this child. Wait
         # for its idle event before admitting a new request on the same session.
         with self.store.condition:
@@ -555,7 +654,7 @@ class Engine:
                 self.store.condition.wait()
             text = 'Coordinator event: execution ' + execution + ' became idle for task ' + str(task_id) + '. Read task_status, read_memory, read_messages and durable events before deciding the next action. Use paged read_submission for the current document; retrieve get_task only when full requirements or review findings are needed. Idle is not acceptance. Review submitted work, handle incomplete work with bounded recovery, or escalate. Queue bounded child work and end your turn to release the inference slot.'
             with self.store.connect() as db:
-                task = self.store.task(db, task_id)
+                task = self.store.task(db, task_id) if task_id else {'state':None}
             if task['state'] == 'approved':
                 text = (f"Reviewer approved task {task_id}, revision {task['revision']}. "
                         f"Call accept_task with task_id={task_id} and expected_version={task['version']}. "
@@ -567,7 +666,10 @@ class Engine:
                         "Read the latest reviews entry for this task. Address each blocking finding "
                         "on the same task ID, then request review of the revised submission. "
                         "For worker-owned changes, request the assigned worker.")
-            eid = dispatcher.reserve(planner, self.worktrees.repo, text, queue=True, handoff=execution)
+            if task_id is None:
+                from .context import input_package
+                text=input_package(self,planner)
+            eid = dispatcher.reserve(planner, self.worktrees.repo, text, queue=True, handoff=execution, fresh_session=task_id is None)
         if eid:
             self._run_execution(dispatcher, eid)
 
@@ -608,7 +710,7 @@ class Engine:
                             current = json.loads(plan['value']) if plan else None
                             task = db.execute("""SELECT id,version FROM tasks WHERE
                                 state NOT IN ('accepted','integrated','cancelled')
-                                AND (kind!='plan' OR id=?) ORDER BY rowid DESC LIMIT 1""", (current,)).fetchone()
+                                AND NOT EXISTS (SELECT 1 FROM task_dispositions d WHERE d.task=tasks.id AND d.disposition!='active') AND (kind!='plan' OR id=?) ORDER BY rowid DESC LIMIT 1""", (current,)).fetchone()
                             planner = db.execute("SELECT id FROM agents WHERE role='planner' AND active=1 ORDER BY id LIMIT 1").fetchone()
                             if task and planner:
                                 key = 'recovery:' + task['id'] + ':' + str(task['version'])
@@ -631,7 +733,7 @@ class Engine:
             a = db.execute('SELECT role FROM agents WHERE id=?', (agent,)).fetchone()
         require(a and a['role'] == 'planner', 'Bootstrap launches only planner; workers/reviewers require task gates')
         dispatcher = Dispatcher(self, getattr(self, 'adapter', None) or OpenCode())
-        execution = dispatcher.reserve(agent, directory, text, queue=True, fresh_session=fresh_session)
+        execution = dispatcher.reserve(agent, directory, text, queue=True, fresh_session=fresh_session, operator_scope=None if text.startswith('[Workbench operator chat ') else text, operator_note=text if text.startswith('[Workbench operator chat ') else None)
         self._run_execution(dispatcher, execution)
         return {'execution': execution}
 
@@ -656,6 +758,7 @@ class Engine:
                 require(row and row['state'] in ('queued', 'reserved', 'sent', 'uncertain'), 'Execution is not active')
                 if row['state'] in ('queued', 'reserved'):
                     db.execute("UPDATE executions SET state='interrupted' WHERE id=?", (execution,))
+                    db.execute('UPDATE execution_timing SET finished=? WHERE execution=?',(time.time(),execution))
                     self.store.event(db, 'execution.interrupted', actor['id'], execution=execution, reason=reason)
                     return {'execution': execution, 'state': 'interrupted'}
         try:
@@ -666,6 +769,7 @@ class Engine:
             require(e.status == 404 and row['state'] == 'sent', 'Native interruption not confirmed; lease retained')
         with self.store.tx() as db:
             db.execute("UPDATE executions SET state='interrupted' WHERE id=?", (execution,))
+            db.execute('UPDATE execution_timing SET finished=? WHERE execution=?',(time.time(),execution))
             self.store.event(db, 'execution.interrupted', actor['id'], execution=execution, reason=reason)
         return {'execution': execution, 'state': 'interrupted'}
 
@@ -716,6 +820,14 @@ for names, roles in [
     (('start_task',), ('worker',)),
     (('submit_work',), ('planner', 'worker')),
     (('submit_review',), ('reviewer',)),
-    (('pause_workflow', 'resume_workflow', 'launch_agent', 'resume_execution', 'interrupt_execution', 'wait_execution', 'reconcile_execution', 'deliver_message'), ('operator',))]:
+    (('register_native_templates','claim_host_job','report_host_job'), ('host',)),
+    (('request_host_job','host_jobs'), ('planner','operator')),
+    (('reconcile_host_job',), ('operator',)),
+    (('read_tool_result','read_operator_context'), ('planner','operator')),
+    (('save_context_brief',), ('planner',)),
+    (('request_operator','operator_requests','milestones'), ('planner','worker','reviewer','operator')),
+    (('define_milestone','update_milestone','set_task_disposition'), ('planner','operator')),
+    (('resolve_operator_request','set_planner_scope'), ('operator',)),
+    (('drain_workflow', 'pause_workflow', 'resume_workflow', 'launch_agent', 'resume_execution', 'interrupt_execution', 'wait_execution', 'reconcile_execution', 'deliver_message'), ('operator',))]:
     for name in names:
         TOOLS[name] = {'roles': roles}

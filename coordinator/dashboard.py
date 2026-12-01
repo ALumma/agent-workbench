@@ -58,6 +58,32 @@ class Snapshot:
             return conversation(engine)
         return send(engine, state, payload.get('request_id'), payload.get('text'))
 
+    def history(self, payload):
+        if self.vm:
+            script = Path(__file__).with_name('dashboard_history.py').read_text()
+            command = ['orb', '-m', 'agent-workbench', '-w', '/home/workbench',
+                       'python3', '-c', script, '/home/workbench/projects/' + Path(self.repository).name]
+            result = subprocess.run(command, input=json.dumps(payload), capture_output=True,
+                                    text=True, timeout=20, check=True)
+            return json.loads(result.stdout)
+        from .cli import load
+        from .dashboard_history import history
+        _, engine = load(self.repository)
+        return history(engine, **payload)
+
+    def operator(self,payload):
+        if self.vm:
+            script=Path(__file__).with_name('dashboard_chat.py').read_text()
+            command=['orb','-m','agent-workbench','-w','/home/workbench','python3','-c',script,'/home/workbench/projects/'+Path(self.repository).name,'operator']
+            result=subprocess.run(command,input=json.dumps(payload),capture_output=True,text=True,timeout=20,check=True)
+            response=json.loads(result.stdout)
+            if response.get('error'):raise ValueError(response['error'])
+            return response['result']
+        from .cli import load
+        from . import service
+        state,_=load(self.repository)
+        return service.request(service.socket_path(state),(state/'capabilities/operator').read_text().strip(),'resolve_operator_request',payload)
+
     def poll(self, stop):
         while not stop.is_set():
             self.refresh()
@@ -89,8 +115,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = self.path.split('?', 1)[0]
         files = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
-                 '/style.css': ('style.css', 'text/css')}
-        if path == '/api/chat':
+                 '/style.css': ('style.css', 'text/css'), '/history_metrics.js': ('history_metrics.js', 'text/javascript')}
+        if path == '/api/history':
+            from urllib.parse import parse_qs, urlsplit
+            query = parse_qs(urlsplit(self.path).query)
+            payload = {k: query[k][0] for k in ('agent', 'session', 'cursor') if k in query}
+            try:
+                if not payload.get('agent') or any(len(v) > 2048 for v in payload.values()):
+                    raise ValueError('Invalid history request')
+                response = self.server.snapshot.history(payload)
+            except Exception:
+                response = {'error': 'Unable to load agent history.'}
+            body = json.dumps(response).encode()
+            kind = 'application/json'
+        elif path == '/api/chat':
             try:
                 payload = {'result': self.server.snapshot.chat('read'), 'csrf': self.server.csrf}
             except Exception:
@@ -125,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
         if host not in allowed or origin != 'http://' + host or not secrets.compare_digest(self.headers.get('X-Workbench-CSRF', ''), self.server.csrf):
             self.send_error(403)
             return
-        if self.path != '/api/chat' or self.headers.get_content_type() != 'application/json':
+        if self.path not in ('/api/chat','/api/operator') or self.headers.get_content_type() != 'application/json':
             self.send_error(404)
             return
         try:
@@ -138,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError('Invalid message')
             with self.server.snapshot.chat_lock:
-                result = self.server.snapshot.chat('send', payload)
+                result = self.server.snapshot.operator(payload) if self.path=='/api/operator' else self.server.snapshot.chat('send', payload)
             body = json.dumps({'result': result}).encode()
             status = 200
         except ValueError as error:

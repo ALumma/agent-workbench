@@ -1,8 +1,12 @@
 # Workbench rework after the HoldemAI audit
 
-Status is a measured redesign draft with a small set of local, tested fixes.
-The project workflow is stopped. Benchmark sessions are separate from project
-sessions. Existing task records, commits and unfinished worktrees are preserved.
+Status as of 1 December 2026: the inference benchmark is committed in 47027b9.
+Dashboard-history, scheduling and the six follow-up fixes are included in this change. They are deployed
+and the VM coordinator is running. The bounded HoldemAI pilot integrated its host
+runner, Python/C++ bridge and neural training core, then became idle at an operator
+hardware-validation handoff. Native six-player MPS smoke evidence now exists;
+Mac compatibility and resume-metric corrections are prepared separately for review.
+Existing task records, commits and unfinished worktrees are preserved.
 
 ## Problems observed
 
@@ -45,10 +49,11 @@ sessions. Existing task records, commits and unfinished worktrees are preserved.
 - Streaming benchmark tools record actual usage, first-token and total latency,
   synchronized aggregate throughput, cache counters, errors and repeat counts.
 
-These changes are uncommitted. The source is deployed to the VM with the project persistently paused.
-They are an incremental correction, not the whole proposed architecture below.
+Benchmark-era changes are committed; later observability and scheduling changes
+are included in the follow-up changeset. These are incremental corrections rather than the entire
+execution model proposed below.
 
-## Proposed execution model
+## Broader execution ideas beyond these six fixes
 
 Keep agent identities separate from inference capacity. The scheduler admits a
 measured number of model requests. The role pool can remain one planner, three
@@ -78,17 +83,18 @@ revision, task spec, relevant interfaces, latest findings and artifact pointers.
 Keep transcripts and raw logs in durable storage. Retrieve evidence in pages.
 
 Use fresh reviewer sessions for each assigned revision. Worker context is scoped
-to its task. The planner is reconstructed or compacted from a checked durable
-summary before exceeding a measured context budget. A proposed starting budget
-is 32k tokens with explicit exceptions; the benchmark report must validate it.
+to its task. The planner is reconstructed at safe boundaries from live durable state and
+checked navigation briefs when its default 32k prompt-token budget is reached.
+An in-flight native step can overshoot the threshold before reporting usage.
+Long result cursors and exact operator instructions survive reconstruction.
 Summaries retain source revisions, outstanding decisions and acceptance gates.
 They do not replace immutable evidence.
 
-Separate the user's durable chat transcript from ephemeral planning sessions.
-A fresh workflow session should not erase the visible operator conversation.
-Record per-request prompt, cached, generated/reasoning tokens, time to first token,
-model elapsed time, tool time and queue time where measurable. Mark inferred
-metrics distinctly from server-provided telemetry.
+Operator notes and visible chat history now live separately from ephemeral
+planning sessions. Native telemetry records input/cache/output/thinking tokens,
+model elapsed, tool-step duration and queue/maintenance intervals. Per-native-step
+first-token latency and isolated thinking duration are not reported by this
+projection; the direct streaming benchmark measures first-token latency separately.
 
 ## Operator-approved risk-based integration policy
 
@@ -109,7 +115,8 @@ independent review path until durable asynchronous checks are implemented.
 
 The HoldemAI specification and next accepted plan must reflect this operator
 instruction before workflow resumption. Source-code review remains mandatory.
-The code and settings are deployed while the coordinator remains stopped.
+The code and settings are deployed. The service was restarted at confirmed idle
+with task records, native histories and Git worktrees preserved.
 
 ## Progress and sequencing
 
@@ -117,10 +124,12 @@ Create the product milestone ledger upfront, including blocked future phases.
 Show accepted deliverables separately from cancelled attempts and bookkeeping
 records. Update the plan title and authoritative current document consistently.
 
-For HoldemAI, the next feasibility milestone is a minimal native loop combining
-C++ simulator access, a small neural policy, actual parameter updates, placement
-reward, checkpoint/resume and exported inference on the M4. Measure throughput
-and memory before expanding the population, UI and large-scale training system.
+HoldemAI now has a minimal native loop combining C++ simulator access, a small
+neural policy, actual parameter updates, placement reward, checkpoint/resume and
+exported inference. A bounded M4 MPS smoke completed 20 six-player tournaments,
+165 hands and 20 updates; its fresh benchmark measured 22.56 hands/sec and
+488.2 MiB peak process RSS. These are short-run observations, not complete GPU
+memory accounting, sustained-training performance or poker-strength evidence.
 The full strength-validation requirement stays explicit and unmet until supported
 by the preregistered evidence.
 
@@ -138,3 +147,28 @@ by the preregistered evidence.
   an acceptance metric for delivery quality.
 - Resume the preserved HoldemAI work only after the chosen redesign and review
   policy are approved. Keep its existing commits and unfinished worktrees.
+
+## Six follow-up fixes implemented
+
+1. Operator-directed messages are migrated to a durable, versioned inbox with
+   acknowledgement, resolution and an explicit resolve-and-resume action.
+2. Planner contexts rotate at measured safe boundaries. Exact operator scope,
+   live versions, plan/scope-bound briefs and immutable result cursors survive
+   rotation. Large model-facing results are paged automatically.
+3. Product milestones have explicit accepted deliverables and evidence. Task
+   deferral/supersession is audited without erasing original states or bypassing
+   dependency gates. HoldemAI's bounded pilot and M4 smoke are recorded separately
+   from corrections awaiting review and future product phases.
+4. Queue, maintenance, admitted request, model and tool timing are separately
+   projected. Missing or historical metrics are identified explicitly.
+5. A pull-only native bridge delegates bounded templates to the existing Mac
+   host runner. It pins source/configuration, retains claims across disconnects,
+   hashes current artifacts, retries immutable results, and never grants a VM
+   shell on the host. Its service avoids login-shell PATH dependencies and default
+   launchd resource throttling. See operations for limits and start/stop commands.
+6. Source-control housekeeping is part of this change. Nothing is pushed.
+
+Scope remains explicit: short hardware smoke measurements do not establish poker
+strength or sustained training performance. Context usage can overshoot a budget
+within an in-flight step before a safe boundary is available. Native policies are
+trusted operator code and must be refreshed when their pinned source changes.

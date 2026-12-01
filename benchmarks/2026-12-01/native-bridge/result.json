@@ -1,0 +1,67 @@
+{
+  "job_id": "host_887338334f024e59bfe20cf8eb32bef0",
+  "state": "succeeded",
+  "parameters": {
+    "episodes": 2,
+    "seed": 7
+  },
+  "measurements": {
+    "episodes": 2,
+    "hands": 24,
+    "learning_steps": 2,
+    "throughput": {
+      "episodes_per_second": 0.6303781683058078,
+      "hands_per_second": 7.564538019669694,
+      "learning_steps_per_second": 0.6303781683058078
+    },
+    "memory": {
+      "device": "macOS MPS",
+      "peak_rss_bytes": 464977920,
+      "rss_bytes": 468680704
+    },
+    "losses": {
+      "baseline_mean": 0.5,
+      "policy": 0.46345260739326477,
+      "policy_mean": 0.4146859347820282
+    },
+    "elapsed": 3.1726987077854574,
+    "checkpoint_age": 1.225027084350586,
+    "checkpoints": [
+      {
+        "path": "checkpoints/checkpoint.pt",
+        "sha256": "5233cd8d4299ed3425846bd58b82a93730b5c66aef939b2ac1c947bb1e6b2240",
+        "bytes": 3331514
+      }
+    ],
+    "outputs": [
+      {
+        "path": "export/manifest.json",
+        "sha256": "152ee8d97d0e0bfe0fa90f14f0686227a8aede53c0b117dd46d60a163d36fc31",
+        "bytes": 1867
+      },
+      {
+        "path": "export/model-eb547b9185430fdf.pt",
+        "sha256": "6f910335be4769b4673a24ca69bbf05ddf4f4e8eb96101df72b0d343830317f8",
+        "bytes": 1105229
+      }
+    ]
+  },
+  "scope": "Bounded native bridge integration smoke; no poker-strength claim",
+  "hardware": "Apple M4, 32 GiB, macOS MPS",
+  "policy_limits": {
+    "episodes_max": 20,
+    "timeout_seconds": 180,
+    "jobs_per_hour": 6
+  },
+  "source": "Reviewed base 09a2616 plus operator-tested Mac compatibility and metric corrections; pinned local snapshot",
+  "checks": [
+    "VM request and claim",
+    "Existing project host_runner execution",
+    "Native MPS updates",
+    "Result returned to VM",
+    "Current artifact hashes",
+    "Duplicate request reused original ID",
+    "Service restart reconciled completed native job without rerunning"
+  ],
+  "timing_note": "Different tournament configuration and startup/checkpoint overhead; not comparable with the 20-episode direct CLI throughput benchmark"
+}

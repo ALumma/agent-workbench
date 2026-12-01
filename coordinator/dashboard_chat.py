@@ -20,7 +20,11 @@ def conversation(engine):
               'execution': dict(execution) if execution else None, 'project': Path(engine.worktrees.repo).name}
     if not planner['session']:
         return result
-    response = engine.adapter.api('GET', f"/api/session/{planner['session']}/message?order=desc&limit=40", timeout=5)
+    try:
+        response = engine.adapter.api('GET', f"/api/session/{planner['session']}/message?order=desc&limit=40", timeout=5)
+    except Exception:
+        response = {'data': []}
+        result['native_unavailable'] = True
     for message in reversed(response.get('data', [])):
         kind = message.get('type')
         text = ''
@@ -32,6 +36,12 @@ def conversation(engine):
         if text:
             result['messages'].append({'id': message['id'], 'role': 'user' if kind == 'user' else 'planner',
                                        'text': text, 'created': message.get('time', {}).get('created')})
+    with engine.store.tx() as db:
+        for message in result['messages']:
+            stamp=message['created'] or 0
+            stamp=stamp/1000 if stamp>1e11 else stamp
+            db.execute('INSERT OR IGNORE INTO chat_history VALUES(?,?,?,?,?)',(message['id'],planner['id'],message['role'],message['text'],stamp))
+        result['messages']=[{'id':r['id'],'role':r['role'],'text':r['body'],'created':r['created']} for r in reversed(db.execute('SELECT * FROM chat_history WHERE agent=? ORDER BY created DESC,rowid DESC LIMIT 100',(planner['id'],)).fetchall())]
     return result
 
 
@@ -56,7 +66,8 @@ def send(engine, state, request_id, text):
                 raise ValueError('No active planner is configured')
             rows = db.execute('SELECT id,state,payload FROM executions WHERE agent=? ORDER BY created DESC', (planner['id'],)).fetchall()
             for row in rows:
-                prior = json.loads(row['payload']).get('text', '')
+                payload = json.loads(row['payload'])
+                prior = payload.get('operator_note') or payload.get('text', '')
                 if prior.startswith(MARKER + request_id + ']\n\n'):
                     if prior != prompt:
                         raise ValueError('Message identifier already belongs to different content')
@@ -81,7 +92,11 @@ def main():
     state = Path.home() / '.local/share/agent-workbench/projects' / identity
     _, engine = load(state)
     try:
-        if sys.argv[2] == 'read':
+        if sys.argv[2]=='operator':
+            payload=json.load(sys.stdin)
+            from coordinator import service
+            result=service.request(service.socket_path(state),(state/'capabilities/operator').read_text().strip(),'resolve_operator_request',payload)
+        elif sys.argv[2] == 'read':
             result = conversation(engine)
         else:
             request = json.load(sys.stdin)
