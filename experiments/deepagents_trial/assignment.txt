@@ -1,0 +1,22 @@
+Implement a small prerequisite of HoldemAI's unfinished neural-validation-protocol-v2 task: a dependency-free canonical protocol freeze/check utility. This experiment does NOT complete protocol v2, run holdout evaluation, train a model, or establish poker strength.
+
+Allowed deliverables only:
+- tools/neural/eval/protocol_freeze.py
+- tools/neural/eval/test_protocol_freeze.py
+- docs/neural/validation/protocol-freeze.md
+
+Implement a Python 3.11+ standard-library CLI:
+  python tools/neural/eval/protocol_freeze.py hash PROTOCOL.json
+  python tools/neural/eval/protocol_freeze.py freeze PROTOCOL.json RECEIPT.json
+  python tools/neural/eval/protocol_freeze.py check PROTOCOL.json RECEIPT.json
+
+Contract:
+- Input must be a JSON object. Reject duplicate object keys at any depth, NaN and Infinity, malformed JSON, and non-object roots.
+- Canonical bytes are json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf-8'). The hash is SHA256 of those exact bytes, with no newline.
+- hash prints just the lowercase 64-character digest and newline.
+- freeze writes a versioned receipt {'schema_version': 1, 'sha256': DIGEST}. It must NEVER overwrite an existing receipt (even if identical). Create it exclusively and fail with a nonzero exit status on collision. Reject protocol/receipt aliases to the same file. Do not modify the input. It must not leave a valid-looking receipt on failed input validation.
+- check succeeds only for the matching digest and valid receipt schema. Reject unsupported versions (including bool), non-hex digests, missing/extra keys, duplicate keys, missing files, and mutations to the protocol. No changes to either file.
+- Errors produce concise diagnostics on stderr and a nonzero exit, not a traceback. Successful freeze/check may print a short confirmation.
+- Expose canonical_hash(value: dict) -> str for Python callers, using the same canonical representation and rejecting non-object/nonfinite values.
+- Include meaningful stdlib unittest regression tests and documentation of the guarantee and limitations. Explain that a receipt is a local integrity check, not a signature or independently trusted approval; it does not alone enforce holdout sequencing.
+- Keep changes narrowly scoped. Do not change existing source/tests, install dependencies, access remote Git services, or push. The runner owns commits and final acceptance.

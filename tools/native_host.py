@@ -13,10 +13,10 @@ from tools.workbench_vm import guest
 
 RPC = '''import sys,json
 from pathlib import Path
-sys.path.insert(0,"/home/workbench/agent-workbench")
+sys.path.insert(0,str(Path.home() / 'agent-workbench'))
 from coordinator.service import request,socket_path
 from coordinator.cli import load
-repo=Path('/home/workbench/projects')/sys.argv[1]
+repo=(Path.home()/'projects')/sys.argv[1]
 import subprocess
 common=subprocess.check_output(['git','-C',str(repo),'rev-parse','--path-format=absolute','--git-common-dir'],text=True).strip()
 identity=(Path(common)/'agent-workbench-id').read_text().strip()
@@ -50,6 +50,7 @@ def main():
         for name in ('bridge.stdout.log','bridge.stderr.log'):
             fd=os.open(state/name,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600);os.close(fd)
         document={'Label':label,'ProgramArguments':[sys.executable,str(Path(__file__).resolve()),'--policy',str(path)],
+                  'EnvironmentVariables':{'WORKBENCH_VM_BACKEND':os.environ.get('WORKBENCH_VM_BACKEND','orb'), 'PATH':str(Path.home()/'.local/bin')+':/opt/homebrew/bin:/usr/bin:/bin'},
                   'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':15,
                   'ProcessType':'Interactive','LowPriorityIO':False,
                   'StandardOutPath':str(state/'bridge.stdout.log'),'StandardErrorPath':str(state/'bridge.stderr.log')}

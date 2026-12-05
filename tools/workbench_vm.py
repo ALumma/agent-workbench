@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Manage a workbench copy inside the isolated OrbStack Linux machine."""
+"""Manage the shared workbench guest on OrbStack or Tart."""
 import argparse
 import io
 import json
+import os
 import subprocess
 import shutil
 import sys
@@ -10,12 +11,22 @@ import tarfile
 from pathlib import Path
 
 MACHINE = 'agent-workbench'
-GUEST_HOME = '/home/workbench'
+BACKEND = os.environ.get('WORKBENCH_VM_BACKEND', 'orb')
+if BACKEND not in {'orb', 'tart'}:
+    raise ValueError('Unknown WORKBENCH_VM_BACKEND')
+GUEST_HOME = '/Users/admin' if BACKEND == 'tart' else '/home/workbench'
 GUEST_WORKBENCH = GUEST_HOME + '/agent-workbench'
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def guest(args, **kwargs):
+GUEST_PATH = '/Users/admin/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+
+
+def guest_command(args, interactive=False):
+    if BACKEND == 'tart':
+        binary = shutil.which('tart') or str(Path.home() / '.local/bin/tart')
+        return [binary, 'exec', *(['-i'] if interactive else []), MACHINE,
+                '/usr/bin/env', 'PATH=' + GUEST_PATH, *args]
     binary=shutil.which('orb') or str(Path.home()/'.orbstack/bin/orb')
     info = subprocess.run([binary, 'info', MACHINE, '--format', 'json'],
                           check=True, capture_output=True, text=True, timeout=10)
@@ -25,8 +36,11 @@ def guest(args, **kwargs):
         raise RuntimeError('Workbench machine must be isolated with SSH-agent forwarding disabled')
     if config.get('default_username') != 'workbench':
         raise RuntimeError('Workbench machine must use the workbench Linux account')
-    return subprocess.run([binary, '-m', MACHINE, '-w', GUEST_HOME, *args],
-                          check=True, **kwargs)
+    return [binary, '-m', MACHINE, '-w', GUEST_HOME, *args]
+
+
+def guest(args, **kwargs):
+    return subprocess.run(guest_command(args, 'input' in kwargs or 'stdin' in kwargs), check=True, **kwargs)
 
 
 def copy_tree(source, destination):

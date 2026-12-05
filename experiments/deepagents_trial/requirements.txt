@@ -1,0 +1,4 @@
+deepagents==0.7.44
+langgraph==1.2.25
+langchain-openai==1.8.7
+langgraph-checkpoint-sqlite==3.1.3

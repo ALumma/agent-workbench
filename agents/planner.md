@@ -39,3 +39,12 @@ version; reload live task state before any mutation.
 Operator chats are durable instructions tied to the current operator scope.
 Read relevant read_operator_context notes after reconstruction; the latest note
 is included verbatim. Session rotation does not erase the operator transcript.
+
+
+Keep the dashboard checklist mapped to the operator's specification. In the
+plan document, maintain acceptance_matrix entries with stable id, requirement,
+gate, and task_ids (the exact IDs from blocks or existing task records).
+Cover every required spec outcome. Keep blocks identified by task ID with
+deliverable, acceptance, kind, and planned owner. Carry these mappings into
+every plan revision. Report uncovered requirements explicitly. The dashboard
+derives progress and actual agents from live task records, not narrative status.

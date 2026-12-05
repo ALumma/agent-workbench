@@ -40,7 +40,8 @@ class AgentHistory(unittest.TestCase):
         self.assertEqual(result['messages'][0]['elapsed_seconds'], 6)
         self.assertEqual(result['messages'][1]['text'], 'Actual prompt')
         self.assertEqual(result['next_cursor'], 'older / page')
-        for secret in ('SECRET', 'PRIVATE REASONING', 'PRIVATE TOOL OUTPUT', 'PRIVATE EXECUTION PAYLOAD'):
+        self.assertEqual(result['messages'][0]['tools'][0]['output'], 'PRIVATE TOOL OUTPUT')
+        for secret in ('SECRET', 'PRIVATE REASONING', 'PRIVATE EXECUTION PAYLOAD'):
             self.assertNotIn(secret, json.dumps(result))
 
     def test_session_ownership_and_unknown_agents_rejected_before_native_fetch(self):

@@ -8,6 +8,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tools.workbench_vm import BACKEND, GUEST_HOME, guest_command
 from .dashboard_snapshot import collect
 
 ASSETS = Path(__file__).with_name('dashboard_assets')
@@ -25,15 +26,14 @@ class Snapshot:
         try:
             if self.vm:
                 script = Path(__file__).with_name('dashboard_snapshot.py').read_text()
-                command = ['orb', '-m', 'agent-workbench', '-w', '/home/workbench',
-                           'python3', '-', '/home/workbench/projects/' + Path(self.repository).name]
+                command = guest_command(['python3', '-', GUEST_HOME + '/projects/' + Path(self.repository).name], interactive=True)
                 result = subprocess.run(command, input=script, capture_output=True, text=True,
                                         timeout=25, check=True)
                 data = json.loads(result.stdout)
             else:
                 data = collect(self.repository)
             data['project'] = Path(self.repository).name
-            data['environment'] = 'Ubuntu · OrbStack' if self.vm else 'Local runtime'
+            data['environment'] = ({'orb': 'Ubuntu · OrbStack', 'tart': 'macOS · Tart'}[BACKEND] if self.vm else 'Local runtime')
             with self.lock:
                 self.data, self.error = data, None
         except Exception:
@@ -43,8 +43,7 @@ class Snapshot:
     def chat(self, action, payload=None):
         if self.vm:
             script = Path(__file__).with_name('dashboard_chat.py').read_text()
-            command = ['orb', '-m', 'agent-workbench', '-w', '/home/workbench',
-                       'python3', '-c', script, '/home/workbench/projects/' + Path(self.repository).name, action]
+            command = guest_command(['python3', '-c', script, GUEST_HOME + '/projects/' + Path(self.repository).name, action], interactive=True)
             result = subprocess.run(command, input=json.dumps(payload or {}),
                                     capture_output=True, text=True, timeout=65, check=True)
             response = json.loads(result.stdout)
@@ -61,8 +60,7 @@ class Snapshot:
     def history(self, payload):
         if self.vm:
             script = Path(__file__).with_name('dashboard_history.py').read_text()
-            command = ['orb', '-m', 'agent-workbench', '-w', '/home/workbench',
-                       'python3', '-c', script, '/home/workbench/projects/' + Path(self.repository).name]
+            command = guest_command(['python3', '-c', script, GUEST_HOME + '/projects/' + Path(self.repository).name], interactive=True)
             result = subprocess.run(command, input=json.dumps(payload), capture_output=True,
                                     text=True, timeout=20, check=True)
             return json.loads(result.stdout)
@@ -74,7 +72,7 @@ class Snapshot:
     def operator(self,payload):
         if self.vm:
             script=Path(__file__).with_name('dashboard_chat.py').read_text()
-            command=['orb','-m','agent-workbench','-w','/home/workbench','python3','-c',script,'/home/workbench/projects/'+Path(self.repository).name,'operator']
+            command=guest_command(['python3','-c',script,GUEST_HOME + '/projects/'+Path(self.repository).name,'operator'], interactive=True)
             result=subprocess.run(command,input=json.dumps(payload),capture_output=True,text=True,timeout=20,check=True)
             response=json.loads(result.stdout)
             if response.get('error'):raise ValueError(response['error'])
@@ -114,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         path = self.path.split('?', 1)[0]
-        files = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
+        files = {'/markdown.js': ('markdown.js', 'text/javascript'), '/workspace.js': ('workspace.js', 'text/javascript'), '/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
                  '/style.css': ('style.css', 'text/css'), '/history_metrics.js': ('history_metrics.js', 'text/javascript')}
         if path == '/api/history':
             from urllib.parse import parse_qs, urlsplit

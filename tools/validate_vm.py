@@ -13,7 +13,11 @@ from coordinator.store import uid
 
 
 def main():
-    assert sys.platform == 'linux', 'Run this probe inside the VM'
+    if sys.platform == 'darwin':
+        assert Path.home() == Path('/Users/admin') and Path('/Library/Application Support/agent-workbench/tart-guest').is_file(), 'Run inside the provisioned guest'
+        subprocess.run(['xcodebuild', '-version'], check=True)
+    else:
+        assert sys.platform == 'linux', 'Run this probe inside the VM'
     subprocess.run(['sudo', '-n', 'true'], check=True)
     subprocess.run(['cmake', '--version'], check=True)
     subprocess.run(['ctest', '--version'], check=True)
@@ -25,7 +29,7 @@ def main():
         with PrivateServer(root, cfg, root) as server:
             server.adapter.probe()
             server.adapter.mcp_config_file = None
-            print('Pinned Linux OpenCode API verified.', flush=True)
+            print('Pinned OpenCode API verified.', flush=True)
             session = uid('ses')
             server.adapter.create_session(session, str(root), 'worker', agent_id='probe')
             server.adapter.prompt(session, uid('msg_'),

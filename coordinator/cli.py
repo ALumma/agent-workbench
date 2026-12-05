@@ -85,6 +85,7 @@ def main():
             if not cfg.is_file():
                 raise GateError('Run bridge-config first')
             with PrivateServer(state, cfg, engine.worktrees.repo) as native:
+                service.recover_socket(service.socket_path(state))
                 if a.fresh:
                     if service.socket_path(state).exists():
                         raise GateError("Existing coordinator socket; check for a stale or active service first")
@@ -95,7 +96,14 @@ def main():
                 connection.chmod(0o600)
                 print(json.dumps({'coordinator_socket': str(service.socket_path(state)), 'opencode_server': native.url}), flush=True)
                 try:
-                    service.serve(service.socket_path(state), engine)
+                    import signal
+                    def stop(signum, frame):
+                        raise KeyboardInterrupt
+                    previous = signal.signal(signal.SIGTERM, stop)
+                    try:
+                        service.serve(service.socket_path(state), engine)
+                    finally:
+                        signal.signal(signal.SIGTERM, previous)
                 finally:
                     connection.unlink(missing_ok=True)
         elif a.command == 'call':

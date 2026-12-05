@@ -18,13 +18,13 @@ def conversation(engine):
         execution = db.execute("SELECT id,state FROM executions WHERE agent=? AND state IN ('queued','reserved','sent','uncertain') ORDER BY created DESC LIMIT 1", (planner['id'],)).fetchone()
     result = {'messages': [], 'busy': bool(execution), 'available': True,
               'execution': dict(execution) if execution else None, 'project': Path(engine.worktrees.repo).name}
-    if not planner['session']:
-        return result
-    try:
-        response = engine.adapter.api('GET', f"/api/session/{planner['session']}/message?order=desc&limit=40", timeout=5)
-    except Exception:
-        response = {'data': []}
-        result['native_unavailable'] = True
+    response = {'data': []}
+    if planner['session']:
+        try:
+            response = engine.adapter.api('GET', f"/api/session/{planner['session']}/message?order=desc&limit=40", timeout=5)
+        except Exception:
+            response = {'data': []}
+            result['native_unavailable'] = True
     for message in reversed(response.get('data', [])):
         kind = message.get('type')
         text = ''
@@ -81,7 +81,7 @@ def send(engine, state, request_id, text):
 
 def main():
     # This script is sent directly to the VM, so updating a running coordinator is unnecessary.
-    sys.path.insert(0, '/home/workbench/agent-workbench')
+    sys.path.insert(0, str(Path.home() / 'agent-workbench'))
     from coordinator.cli import load
     from coordinator.store import GateError
     repo = Path(sys.argv[1]).resolve()

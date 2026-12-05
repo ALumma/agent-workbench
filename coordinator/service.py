@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import socketserver
+import stat
 from pathlib import Path
 from .engine import TOOLS
 from .store import GateError
@@ -92,6 +93,25 @@ def request(path, token, method, args=None):
     if 'error' in response:
         raise GateError(response['error'])
     return response['result']
+
+
+def recover_socket(path):
+    """Called with the project server lock held, before binding after a crash."""
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(entry.st_mode) or entry.st_uid != os.getuid():
+        raise GateError('Unexpected file at coordinator socket path')
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(1)
+        try:
+            client.connect(str(path))
+        except ConnectionRefusedError:
+            if path.lstat().st_ino == entry.st_ino:
+                path.unlink()
+                return
+    raise GateError('Coordinator socket already in use')
 
 
 def serve(path, engine):

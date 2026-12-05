@@ -81,7 +81,9 @@ For isolated Linux execution with automatic guest package installation, see
 
 Run `python3 tools/workbench_vm.py dashboard HoldemAI` on your Mac and open
 http://127.0.0.1:8765. The dashboard shows every agent, outstanding requests,
-recent tool activity, task dependencies, review findings and durable events.
+full agent conversations, original specification documents, mapped progress,
+task dependencies and review findings. Navigation separates Conversations,
+Specification & progress, and Actions & jobs.
 It reads the running VM directly, so a coordinator restart or source sync is
 unnecessary. Snapshots refresh every five seconds after collection completes.
 The server listens on loopback. Its planner chat sends operator instructions through the coordinator and displays planner replies. Messages can start tool execution.
@@ -89,12 +91,19 @@ The server listens on loopback. Its planner chat sends operator instructions thr
 Use `--port 8766` for another local port. For a local runtime instead of a VM,
 run `python3 -m coordinator.dashboard /absolute/path/to/project-state`.
 
-Click an agent card in the dashboard to browse its read-only prompt and response
-history. Select a session and load older messages as needed. Session token totals
+Select an agent in the sidebar to browse its read-only prompt and response
+history. Select any recorded session and load older messages or the entire session.
+Search covers the loaded conversation; Jump to latest returns to recent activity.
+Specs and messages render Markdown with an optional source view. Use the prompt
+jump menu to find incoming instructions, or inspect recorded inputs on a response
+to see its turn prompt and preceding exchanges. This is not an exact inference
+payload: hidden system context and runtime transformations are not exposed. Session token totals
 and per-response usage distinguish input, cached input, output and thinking.
 Per-turn totals combine all loaded response steps following each prompt, including
 tool calls. Partial turns and pending usage are labeled. Expand a response step
-to see its tool arguments, status and duration. Model timing includes thinking and generation; separate thinking duration is
+to see its complete tool arguments and results, status and duration (sensitive
+values remain redacted). Request wall time includes server waiting, input
+processing, thinking and generation; separate thinking duration is
 unavailable in this runtime. Missing usage or timestamps stay unavailable.
 Historical sessions may be unavailable after their native server is replaced.
 
@@ -104,3 +113,6 @@ reconstruction from durable state. See [operator controls, context and native
 setup](docs/operations.md#operator-requests-and-milestones) for configuration and
 start/stop instructions. Native jobs use a pull-only allowlist and the target
 project's host runner; the VM receives no arbitrary host shell.
+
+For an always-on Studio with one shared macOS/Xcode guest, see the
+[Tart deployment and migration guide](docs/tart.md).

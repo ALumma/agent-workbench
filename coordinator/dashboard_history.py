@@ -1,5 +1,6 @@
 """Read-only, paged agent transcripts and native usage projections."""
 import json
+import re
 import sys
 from urllib.parse import quote
 
@@ -32,9 +33,20 @@ def tool_action(part):
             return [redact(item) for item in value]
         return value
     arguments = json.dumps(redact(state.get('input') or {}), indent=2)
+    output = state.get('output', state.get('error', ''))
+    if not output and isinstance(state.get('content'), list):
+        output = '\n'.join(p.get('text', '') for p in state['content']
+                           if isinstance(p, dict) and p.get('type') == 'text')
+    if not isinstance(output, str):
+        output = json.dumps(redact(output), ensure_ascii=False)
+    if any(secret in arguments.lower() for secret in ('private-server.log', 'opencode.json', 'capabilities/', 'password', 'api_key', 'apikey', 'authorization')):
+        output = '[Sensitive tool output withheld]'
+    output = re.sub(r'(?i)(bearer\s+)[^\s"\']+', r'\1[redacted]', output)
+    output = re.sub(r'(?i)((?:api[_-]?key|password|token|secret)\s*["\']?\s*[:=]\s*["\']?)[^\s"\',}]+', r'\1[redacted]', output)
     return {'name': part.get('tool', part.get('name', 'tool')), 'status': state.get('status', ''),
-            'arguments': arguments[:12000], 'arguments_truncated': len(arguments) > 12000,
-            'seconds': duration(part.get('time') or {})}
+            'arguments': arguments, 'arguments_truncated': False,
+            'seconds': duration(part.get('time') or {}),
+            'output': output, 'output_truncated': False}
 
 
 def history(engine, agent, session=None, cursor=None):
@@ -68,7 +80,7 @@ def history(engine, agent, session=None, cursor=None):
                 continue
             parts = message.get('content') or []
             # Visible answers only. Reasoning is represented by usage/timing, not private text.
-            text = message.get('text', '') if kind == 'user' else '\n'.join(p.get('text', '') for p in parts if isinstance(p, dict) and p.get('type') == 'text')
+            text = message.get('text', '') or '\n'.join(p.get('text', '') for p in parts if isinstance(p, dict) and p.get('type') == 'text') if kind == 'user' else '\n'.join(p.get('text', '') for p in parts if isinstance(p, dict) and p.get('type') == 'text')
             times = message.get('time') or {}
             result['messages'].append({'id': message.get('id'), 'role': kind, 'text': text,
                 'created': times.get('created'), 'completed': times.get('completed'), 'usage': usage(message.get('tokens')) if message.get('tokens') is not None else None,
@@ -81,8 +93,8 @@ def history(engine, agent, session=None, cursor=None):
 
 
 def main():
-    sys.path.insert(0, '/home/workbench/agent-workbench')
     from pathlib import Path
+    sys.path.insert(0, str(Path.home() / 'agent-workbench'))
     import subprocess
     from coordinator.cli import load
     common = subprocess.check_output(['git', '-C', sys.argv[1], 'rev-parse', '--path-format=absolute', '--git-common-dir'], text=True).strip()

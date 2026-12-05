@@ -13,7 +13,7 @@ from contextlib import closing
 
 def collect(state):
     import sys
-    sys.path.insert(0,'/home/workbench/agent-workbench')
+    sys.path.insert(0,str(Path.home() / 'agent-workbench'))
     from coordinator.projection import control_snapshot
     from coordinator.telemetry import project
     state = Path(state).expanduser().resolve()
@@ -27,6 +27,8 @@ def collect(state):
         reviews = [dict(r) for r in db.execute('SELECT task,version,revision,author,verdict,findings,created FROM reviews ORDER BY created DESC LIMIT 30')]
         events = [dict(r) for r in db.execute('SELECT seq,kind,author,body,created FROM events ORDER BY seq DESC LIMIT 60')]
         controls=control_snapshot(db)
+        from coordinator.dashboard_checklist import checklist
+        plan_checklist = checklist(db, state)
         for execution in executions:execution['timing']=project(db,execution)
         messages = [dict(r) for r in db.execute('SELECT sender,recipient,status,count(*) AS count FROM messages GROUP BY sender,recipient,status')]
     # Event bodies are deliberately projected onto known workflow fields.
@@ -94,7 +96,7 @@ def collect(state):
             execution['task_id'] = None
     return {'captured_at': time.time(), 'coordinator_online': responsive, 'agents': agents,
             'tasks': tasks, 'dependencies': dependencies, 'executions': executions,
-            'reviews': reviews, 'events': events, 'messages': messages, 'activity': activity, **controls}
+            'reviews': reviews, 'events': events, 'messages': messages, 'activity': activity, 'checklist': plan_checklist, **controls}
 
 
 if __name__ == '__main__':

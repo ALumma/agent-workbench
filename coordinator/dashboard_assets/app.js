@@ -82,8 +82,8 @@ function renderDetail(data) {
   for (const finding of findings) {
     const block = node('div','finding');
     block.append(node('strong','',`${finding.blocking ? 'Blocking · ' : ''}${finding.title || finding.severity || 'Finding'}`));
-    if (finding.evidence) block.append(node('p','',finding.evidence));
-    if (finding.remedy) block.append(node('p','',finding.remedy));
+    if (finding.evidence) block.append(readableContent(finding.evidence));
+    if (finding.remedy) block.append(readableContent(finding.remedy));
     detail.append(block);
   }
 }
@@ -104,17 +104,43 @@ function renderTasks(data) {
   }
   renderDetail(data);
 }
+function taskProgress(task) {
+  if (!task.recorded) return 'Not started';
+  if (task.state === 'integrated' || (task.state === 'accepted' && !['implementation','integration'].includes(task.kind))) return 'Done';
+  if (['awaiting_review','approved','accepted'].includes(task.state)) return 'In review';
+  if (['assigned','working','changes_requested','blocked','failed'].includes(task.state)) return 'In progress';
+  return 'Not started';
+}
 function renderEvents(data) {
   const list = $('event-list'); list.replaceChildren();
-  if (!data.events.length) list.append(node('div','empty','Workflow events will appear here.'));
-  for (const event of data.events) {
-    const item = node('div','event'); const head = node('div','event-head');
-    const time = node('time','',age(event.created)); time.title = new Date(event.created*1000).toLocaleString();
-    head.append(node('span','event-kind',event.kind.replaceAll('.',' / ')),time);
-    item.append(head,node('p','',`${event.author} ${Object.entries(event.details).map(([key,value]) => key === 'revision' ? value.slice(0,12) : value).join(' · ')}`));
-    list.append(item);
+  const plan = data.checklist || {};
+  $('checklist-version').textContent = plan.plan ? `Plan v${plan.plan.version} · ${words(plan.plan.state)}` : 'No plan';
+  for (const requirement of plan.requirements || []) {
+    const group = node('details', 'checklist-group'); group.open = true;
+    const done = requirement.items.filter(t=>taskProgress(t)==='Done').length;
+    const progress = requirement.items.map(taskProgress);
+    const status = progress.length && progress.every(p=>p==='Done') ? 'Done' : progress.includes('In progress') ? 'In progress' : progress.includes('In review') ? 'In review' : 'Not started';
+    group.append(node('summary','',`${status} · ${requirement.id} · ${requirement.title} · ${done}/${requirement.items.length} done`));
+    group.append(markdownView(requirement.gate));
+    if (!requirement.items.length) group.append(node('p','muted','No implementation items mapped yet'));
+    for (const task of requirement.items) {
+      const item = node('div','checklist-item');
+      item.append(node('span','check-state',taskProgress(task)),
+        node('strong','',task.id),markdownView(task.title),
+        node('p','muted',task.owner ? `Responsible agent · ${task.owner}` : task.planned_owner ? `Planned agent · ${task.planned_owner}` : 'Agent unassigned'));
+      if (['failed','blocked','changes_requested','cancelled'].includes(task.state)) item.append(node('span','badge',words(task.state)));
+      if (task.recorded) {item.tabIndex=0;item.onclick=()=>{selectedTask=task.id;renderTasks(snapshot);$('tasks').scrollIntoView({behavior:'smooth'});};}
+      group.append(item);
+    }
+    list.append(group);
   }
+  if ((plan.unmapped || []).length) {
+    const pending=node('details','checklist-group');pending.append(node('summary','',`${plan.unmapped.length} planned items awaiting spec mapping`));
+    for(const t of plan.unmapped)pending.append(node('p','',`${t.id} · ${taskProgress(t)}`));list.append(pending);
+  }
+  if (!(plan.requirements || []).length) list.append(node('p','empty','The plan has no specification acceptance matrix yet.'));
 }
+
 function renderControls(data) {
   const requests=data.operator_requests || [];
   $('operator-count').textContent=`${requests.length} unresolved`;
@@ -124,7 +150,7 @@ function renderControls(data) {
     if (!requests.length) list.append(node('p','empty','No operator requests.'));
     for (const request of requests) {
       const item=node('article','operator-item');
-      item.append(node('h3','',request.title),node('p','muted',`${request.state} · ${request.author} · ${age(request.created)}`),node('pre','history-text',request.body));
+      item.append(node('h3','',request.title),node('p','muted',`${request.state} · ${request.author} · ${age(request.created)}`),readableContent(request.body));
       if (request.note) item.append(node('p','',`Last decision: ${request.note}`));
       const note=node('textarea');note.rows=2;note.maxLength=12000;note.setAttribute('aria-label',`Decision note for ${request.title}`);note.placeholder='Record the action taken or evidence supplied';
       const status=node('span','muted');const controls=node('div','decision-controls');
@@ -147,7 +173,7 @@ function renderControls(data) {
   }
   const milestones=$('milestone-list');milestones.replaceChildren();
   for (const m of data.milestones || []) {
-    const item=node('article','operator-item');item.append(node('h3','',m.title),node('span',`badge ${m.state}`,words(m.state)),node('p','',m.evidence || 'Acceptance evidence pending'),node('p','muted',`${m.tasks.length} linked deliverables`));milestones.append(item);
+    const item=node('article','operator-item');item.append(node('h3','',m.title),node('span',`badge ${m.state}`,words(m.state)),readableContent(m.evidence || 'Acceptance evidence pending'),node('p','muted',`${m.tasks.length} linked deliverables`));milestones.append(item);
   }
   if (!(data.milestones || []).length) milestones.append(node('p','empty','No product milestones recorded yet. Task acceptance alone does not imply project completion.'));
   $('native-hosts').textContent=(data.native_hosts || []).map(h=>`${h.host}: heartbeat ${age(h.heartbeat)}`).join(' · ') || 'No native host registered';
@@ -179,7 +205,7 @@ function render(data) {
   $('completed-detail').textContent=milestones.length ? `Of ${milestones.length} product milestones` : `Of ${data.tasks.length} recorded tasks; no milestone ledger`;
   $('attention').textContent=attention.length+(data.operator_requests || []).length+milestones.filter(m=>m.state==='blocked').length;
   const plan = data.tasks.find(t=>t.kind==='plan' && t.state==='awaiting_review');
-  $('summary').textContent=plan ? 'The plan is in review. Implementation begins after acceptance.' : active.length ? `${active.length} outstanding requests across your team. Inspect recent activity below.` : data.tasks.some(t=>!completedStates.has(t.state)) ? 'Unfinished work has no outstanding request. Check the latest events.' : 'The coordinator is ready. No outstanding requests.';
+  $('summary').textContent=plan ? 'The plan is in review. Implementation begins after acceptance.' : active.length ? `${active.length} outstanding requests across your team. Inspect recent activity below.` : data.tasks.some(t=>!completedStates.has(t.state)) ? 'Unfinished work has no outstanding request. Check Actions & jobs for blockers.' : 'The coordinator is ready. No outstanding requests.';
   $('team-description').textContent=`${data.agents.filter(a=>['planner','worker','reviewer'].includes(a.role) && a.active).length} model agents · ${data.agents.filter(a=>a.role==='operator').length} operator identity`;
   if (!selectedTask && data.tasks.length) selectedTask=data.tasks.find(t=>!completedStates.has(t.state))?.id || data.tasks[0].id;
   if ((data.operator_requests || []).length) $('summary').textContent='Waiting for an operator decision. Read the request below.';
@@ -252,7 +278,7 @@ async function readChat() {
         const item = node('article',`chat-message ${message.role}`);
         const speaker = node('div','chat-speaker',message.role === 'user' ? 'You' : 'Planner');
         speaker.append(node('time','',age(message.created)));
-        item.append(speaker,node('div','chat-text',message.text)); list.append(item);
+        item.append(speaker,readableContent(message.text)); list.append(item);
       }
       if (atBottom || initial) list.scrollTop = list.scrollHeight;
     }
@@ -313,7 +339,7 @@ async function loadHistory(older = false) {
       const option = node('option', '', `${new Date(session.created * 1000).toLocaleString()} · ${session.state} · ${session.id}`);
       option.value = session.id; option.selected = session.id === historySession; select.append(option);
     }
-    $('history-usage').textContent = usageLabel(data.usage);
+    $('history-usage').textContent = 'Session totals · ' + usageLabel(data.usage);
     if (data.error) throw new Error(data.error);
     if (!older) $('history-messages').replaceChildren();
     if (!older) historyMessages = [];
@@ -329,24 +355,43 @@ async function loadHistory(older = false) {
   }
 }
 function renderHistoryTurns() {
-  const turns = summarizeHistory(historyMessages);
+  const turns = summarizeHistory(historyMessages).reverse();
   $('history-messages').replaceChildren();
   for (const turn of turns) {
     const item = node('article', 'history-message');
     const stamp = (turn.prompt || turn.responses[0])?.created;
     item.append(node('h3', '', `${turn.prompt ? 'Prompt turn' : 'Partial turn · load older messages for its prompt'} · ${stamp ? new Date(stamp > 1e11 ? stamp : stamp * 1000).toLocaleString() : 'Time unavailable'}`));
     item.append(node('p', 'history-totals', `${turn.hasUsage ? usageLabel(turn.usage) : 'Usage not yet available'}${turn.partial ? ' · Partial metrics' : ''}`));
-    item.append(node('p', 'muted', `${turn.responses.length} model responses · Model including thinking ${durationLabel(turn.modelSeconds)} · Summed response elapsed ${durationLabel(turn.elapsedSeconds)}${turn.elapsedPartial ? ' (incomplete)' : ''}`));
-    if (turn.prompt) { item.append(node('h4', '', 'Prompt'), node('pre', 'history-text', turn.prompt.text || 'Prompt text unavailable')); }
+    item.append(node('p', 'muted', `${turn.responses.length} model responses · Request wall time ${durationLabel(turn.modelSeconds)} · Summed response elapsed ${durationLabel(turn.elapsedSeconds)}${turn.elapsedPartial ? ' (incomplete)' : ''}`));
+    if (turn.prompt) {
+      const sent = node('section','sent-prompt'); sent.id = 'prompt-' + turn.prompt.id;
+      sent.append(node('h4','','Sent to ' + (historyAgent || 'agent')), inputContent(turn.prompt.text || 'Prompt text unavailable'));
+      item.append(sent);
+    }
     for (const message of turn.responses) {
-      const details = node('details', 'history-step');
+      const details = node('details', 'history-step'); details.open = true; details.dataset.message = message.id;
       const label = message.tools?.length ? `Tool action · ${message.tools.map(t=>t.name).join(', ')}` : message.text ? 'Text response' : 'Thinking / model step';
-      details.append(node('summary', '', `${label} · ${message.usage ? number(message.usage.total) + ' tokens' : 'Usage pending'} · Model ${durationLabel(message.model_seconds)}`));
-      if (message.text) details.append(node('pre', 'history-text', message.text));
+      details.append(node('summary', '', `${label} · ${message.usage ? number(message.usage.total) + ' tokens' : 'Usage pending'} · Request ${durationLabel(message.model_seconds)}`));
+      details.append(node('p', 'history-call-metrics', usageLabel(message.usage)));
+      const inputs = node('details','response-inputs'); inputs.dataset.message=message.id;
+      inputs.append(node('summary','','Inspect recorded inputs before this response'));
+      inputs.addEventListener('toggle', () => {
+        if (!inputs.open || inputs.dataset.loaded) return;
+        inputs.dataset.loaded='true';
+        inputs.append(node('p','muted','Recorded prompt and earlier exchanges in this turn. This is not the complete inference payload: system instructions, older context and runtime transformations are not exposed here.'));
+        if (turn.prompt) inputs.append(node('h4','','Incoming prompt'),inputContent(turn.prompt.text || 'Prompt text unavailable'));
+        else inputs.append(node('p','muted','Load older messages to retrieve the incoming prompt.'));
+        for (const prior of turn.responses.slice(0, turn.responses.indexOf(message))) {
+          if (prior.text) inputs.append(node('h4','','Earlier assistant response'),inputContent(prior.text));
+          for (const tool of prior.tools || []) inputs.append(node('h4','','Tool result · '+tool.name),inputContent(tool.output || 'No result text recorded'));
+        }
+      });
+      details.append(inputs);
+      if (message.text) details.append(readableContent(message.text));
       for (const tool of message.tools || []) {
         details.append(node('p','muted', `${tool.name} · ${tool.status || 'pending'} · ${durationLabel(tool.seconds)}`));
-        details.append(node('pre','history-text', tool.arguments || '{}'));
-        if (tool.arguments_truncated) details.append(node('p','muted','Arguments truncated at 12,000 characters.'));
+        details.append(inputContent(tool.arguments || '{}'));
+        if (tool.output) details.append(toolOutputView(tool));
       }
       if (!message.text && !message.tools?.length) details.append(node('p','muted','No text answer or tool action has been recorded yet.'));
       item.append(details);
@@ -355,6 +400,15 @@ function renderHistoryTurns() {
   }
 }
 function openHistory(agent) {
+  const select = $('activity-agent');
+  if (![...select.options].some(option=>option.value===agent)) {
+    const option=node('option','',agent);option.value=agent;select.append(option);
+  }
+  select.value=agent;
+  renderActivity();
+  $('activity-feed').closest('section').scrollIntoView({behavior:'smooth'});
+}
+function openSessionHistory(agent) {
   historyAgent = agent; historySession = null; historyCursor = null;
   $('agent-history').hidden = false; $('history-title').textContent = `${agent} history`;
   $('agent-history').scrollIntoView({behavior: 'smooth', block: 'start'});
@@ -364,3 +418,96 @@ $('history-close').addEventListener('click', () => { ++historyRequest; $('agent-
 $('history-refresh').addEventListener('click', () => loadHistory());
 $('history-more').addEventListener('click', () => loadHistory(true));
 $('history-session').addEventListener('change', event => { historySession = event.target.value; historyCursor = null; loadHistory(); });
+
+// One chronological conversation across the team, with bounded transcript pages.
+const activityMessages = new Map();
+const activityPages = new Map();
+let activityLoading = false;
+let activityAgentSignature = '';
+function renderActivity() {
+  const feed = $('activity-feed');
+  const selected = $('activity-agent').value;
+  const opened = new Set([...feed.querySelectorAll('details[open]')].map(d=>d.dataset.key));
+  const oldTop = feed.scrollTop, oldHeight = feed.scrollHeight;
+  const following = $('activity-follow').checked;
+  feed.replaceChildren();
+  const items = [...activityMessages.values()].filter(m=>!selected || m.agent===selected)
+    .sort((a,b)=>(a.created || 0)-(b.created || 0) || a.id.localeCompare(b.id));
+  for (const message of items) {
+    const item = node('article',`activity-message ${message.role}`);
+    const header=node('div','activity-speaker',`${message.agent} · ${message.role==='user'?'Prompt':'Agent'}`);
+    header.append(node('time','',new Date(message.created>1e11?message.created:message.created*1000).toLocaleTimeString()));
+    item.append(header);
+    if (message.role==='user') {
+      const prompt=node('details','activity-prompt');prompt.dataset.key=message.agent+message.id+'prompt';prompt.open=opened.has(prompt.dataset.key);
+      prompt.append(node('summary','','Prompt'),readableContent(message.text || 'Prompt text unavailable'));item.append(prompt);
+    } else {
+      if (message.text) item.append(readableContent(message.text));
+      for (const [index,tool] of (message.tools || []).entries()) {
+        const action=node('details','activity-tool');action.dataset.key=message.agent+message.id+index;action.open=opened.has(action.dataset.key);
+        const heading=node('summary','',`${tool.name} · ${tool.status || 'running'} · ${durationLabel(tool.seconds)}`);
+        action.append(heading,node('pre','history-text',tool.arguments));
+        if(tool.output)action.append(toolOutputView(tool));
+        if(tool.output_truncated)action.append(node('p','muted','Output truncated to 8,000 characters.'));
+        item.append(action);
+      }
+      if(!message.text && !(message.tools || []).length)item.append(node('p','muted',message.completed?'Model step completed':'Thinking…'));
+      if(message.usage)item.append(node('p','activity-metrics',`${number(message.usage.total)} tokens · Thinking ${number(message.usage.reasoning)} tokens · Request wall time ${durationLabel(message.model_seconds)}`));
+    }
+    feed.append(item);
+  }
+  if(!items.length)feed.append(node('p','empty','Waiting for visible agent activity…'));
+  if(following)feed.scrollTop=feed.scrollHeight;
+  else feed.scrollTop=oldTop;
+}
+async function refreshActivity(older=false) {
+  if(activityLoading || !snapshot)return;
+  activityLoading=true;
+  const agents=snapshot.agents.filter(a=>['planner','worker','reviewer'].includes(a.role) && a.active);
+  const signature=agents.map(a=>a.id).join(',');
+  if(signature!==activityAgentSignature) {
+    const selected=$('activity-agent').value;
+    $('activity-agent').replaceChildren(node('option','','All agents'));
+    $('activity-agent').firstChild.value='';
+    for(const a of agents){const option=node('option','',a.id);option.value=a.id;$('activity-agent').append(option);}
+    $('activity-agent').value=selected;activityAgentSignature=signature;
+  }
+  let failures=0;
+  $('activity-older').disabled=true;
+  // Batch at most three native session reads at once.
+  const selected=$('activity-agent').value;
+  const targets=agents.filter(a=>!older || !selected || a.id===selected);
+  for(let i=0;i<targets.length;i+=3) {
+    await Promise.all(targets.slice(i,i+3).map(async agent=>{
+      try {
+        const params=new URLSearchParams({agent:agent.id});
+        const page=activityPages.get(agent.id);
+        if(older && page) {
+          if(!page.cursor)return;
+          params.set('session',page.session);params.set('cursor',page.cursor);
+        }
+        const response=await fetch('/api/history?'+params,{cache:'no-store'});
+        if(!response.ok)throw new Error();
+        const data=await response.json();
+        if(data.error)throw new Error();
+        if(older || !page || page.session!==data.session)activityPages.set(agent.id,{session:data.session,cursor:data.next_cursor});
+        for(const m of data.messages || [])activityMessages.set(agent.id+':'+m.id,{...m,agent:agent.id});
+      } catch {failures++;}
+    }));
+  }
+  const excess=[...activityMessages.entries()].sort((a,b)=>(a[1].created || 0)-(b[1].created || 0)).slice(0,Math.max(0,activityMessages.size-1200));
+  for(const [key] of excess)activityMessages.delete(key);
+  renderActivity();
+  $('activity-status').textContent=`${activityMessages.size} messages loaded${failures?' · Some agent histories unavailable':''} · Updated ${new Date().toLocaleTimeString()}`;
+  $('activity-older').disabled=false;activityLoading=false;
+}
+$('activity-agent').onchange=renderActivity;
+$('activity-follow').onchange=renderActivity;
+$('activity-feed').addEventListener('wheel',event=>{if(event.deltaY<0)$('activity-follow').checked=false;},{passive:true});
+$('activity-older').onclick=()=>{$('activity-follow').checked=false;refreshActivity(true);};
+// Selected conversation is refreshed by workspace.js.
+
+$('activity-sessions').onclick=()=>{
+  const agent=$('activity-agent').value || 'planner';
+  openSessionHistory(agent);
+};

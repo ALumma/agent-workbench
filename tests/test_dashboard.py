@@ -60,6 +60,8 @@ class Dashboard(unittest.TestCase):
                 snapshot.history.assert_called_once_with({'agent': 'worker1', 'cursor': 'older&page'})
                 with urllib.request.urlopen(base + '/') as response:
                     self.assertIn(b'Agent activity', response.read())
+                with urllib.request.urlopen(base + '/workspace.js') as response:
+                    self.assertIn(b'chooseConversation', response.read())
                 request = urllib.request.Request(base, headers={'Host': 'unexpected.example'})
                 with self.assertRaises(urllib.error.HTTPError) as error:
                     urllib.request.urlopen(request)
